@@ -1685,6 +1685,18 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(binKeys.translate({'AAAAAAAAAAA': 1, 'combat': 2}, {'AAAAAAAAAAA': 'combat'}, {}),
                          {'AAAAAAAAAAA': 1, 'combat': 2})
 
+    def test_huge_lists_are_matched_by_distinctive_values(self):
+        import binKeys
+        readable = [{'id': index, 'kind': 'Talk', 'next': index + 1000} for index in range(60)]
+        scrambled = [{'AAAAAAAAAAA': index, 'BBBBBBBBBBB': 'Talk', 'CCCCCCCCCCC': index + 1000} for index in range(5, 70)]
+        with patch.object(binKeys, 'MAX_PAIRS', 100):
+            leaves = binKeys.Leaves()
+            compared = list(binKeys.candidates(list(enumerate(readable)), list(enumerate(scrambled)), leaves))
+            self.assertEqual(compared, [(index, index - 5) for index in range(5, 60)])
+            learner = binKeys.Learner()
+            learner.align(readable, scrambled, leaves)
+        self.assertEqual(binKeys.decide(learner.keys), {'AAAAAAAAAAA': 'id', 'BBBBBBBBBBB': 'kind', 'CCCCCCCCCCC': 'next'})
+
     def test_fishing_points(self):
         self.write_json(self.excel / 'FishPoolExcelConfigData.json', [
             {'Id': 5, 'CityId': 1, 'PoolNameTextMapHash': 'Lake', 'PoolDescTextMapHash': 'Calm', 'MaxNum': 4, 'StockList': [7, 8],

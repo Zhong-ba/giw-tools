@@ -13,6 +13,10 @@ import re
 
 SCRAMBLED = re.compile(r'[A-Z]{11}')
 TYPE = '$type'
+# Above this many item pairs, lists are matched through distinctive values instead of comparing every pair.
+MAX_PAIRS = 1_000_000
+# A value held by more items than this says little about which of them matches.
+MAX_SHARED = 50
 
 
 def is_scrambled(key):
@@ -71,6 +75,27 @@ def similarity(leaves, a, b):
         return 0.0, 0.0
     shared = sum((left & right).values())
     return shared / size, shared / sum((left | right).values())
+
+
+def candidates(items_a, items_b, leaves):
+    '''Index pairs worth comparing: all of them, or in huge lists those sharing a distinctive value.'''
+    if len(items_a) * len(items_b) <= MAX_PAIRS:
+        for a in range(len(items_a)):
+            for b in range(len(items_b)):
+                yield a, b
+        return
+    holders = defaultdict(list)
+    for b, (_, item) in enumerate(items_b):
+        for value in leaves(item):
+            holders[value].append(b)
+    for a, (_, item) in enumerate(items_a):
+        found = set()
+        for value in leaves(item):
+            shared = holders.get(value, ())
+            if len(shared) <= MAX_SHARED:
+                found.update(shared)
+        for b in sorted(found):
+            yield a, b
 
 
 class Learner:
@@ -145,15 +170,15 @@ class Learner:
 
     def greedy(self, items_a, items_b, leaves, threshold=0.6):
         scores = []
-        for name_a, a in items_a:
-            for name_b, b in items_b:
-                containment, overlap = similarity(leaves, a, b)
+        for index_a, index_b in candidates(items_a, items_b, leaves):
+            (name_a, a), (name_b, b) = items_a[index_a], items_b[index_b]
+            containment, overlap = similarity(leaves, a, b)
+            # Dropping unusable pairs here keeps long lists from exhausting memory.
+            if containment >= threshold:
                 scores.append(((containment, self.same_class(a, b), overlap), name_a, name_b))
         scores.sort(key=lambda item: item[0], reverse=True)
         used_a, used_b, pairs = set(), set(), []
-        for (containment, _, _), name_a, name_b in scores:
-            if containment < threshold:
-                break
+        for _, name_a, name_b in scores:
             if name_a not in used_a and name_b not in used_b:
                 used_a.add(name_a)
                 used_b.add(name_b)
