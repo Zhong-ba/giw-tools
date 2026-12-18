@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  childLabel, compileTemplate, describe, eventLabel, indexAbilities, isAbility, modifierMap, isOpposite, isScrambled, plainContext,
+  childLabel, compileTemplate, describe, eventLabel, fieldSegs, indexAbilities, isAbility, modifierMap, isOpposite, isScrambled, plainContext,
   predicateSegs, rpnText, segText, sentence, splitWords, summary, TEMPLATES, typeWords, valueSegs,
 } from '../src/readable.ts'
 import type { Context } from '../src/readable.ts'
@@ -138,4 +138,17 @@ test('compiles template groups', () => {
   assert.deepEqual(template.keys.sort(), ['a', 'b', 'c', 'flag'])
   for (const [type, compiled] of Object.entries(TEMPLATES))
     assert.ok(compiled.parts.length > 0, `${type} has no wording`)
+})
+
+test('links ability names to other files when lookups are on', () => {
+  const offline = fieldSegs('abilityName', 'Avatar_Klee_Attack', ctx)
+  assert.ok(!offline.some(seg => seg.kind === 'link'))
+  const online = { ...ctx, crossFile: true }
+  assert.deepEqual(fieldSegs('abilityName', 'Avatar_Klee_Attack', online), [{ kind: 'link', text: 'Avatar_Klee_Attack', to: 'ability', elsewhere: true }])
+  // Defined in this file: an in-file link, not a lookup.
+  assert.deepEqual(fieldSegs('abilityName', 'Avatar_Nahida_Skill', online), [{ kind: 'link', text: 'Avatar_Nahida_Skill', to: 'ability' }])
+  assert.ok(describe({ $type: 'TriggerAbility', abilityName: 'Elsewhere' }, online).segs.some(seg => seg.kind === 'link' && seg.elsewhere))
+  // Other fields and modifiers are never looked up elsewhere.
+  assert.ok(!fieldSegs('abilityID', 'Avatar_Klee_Attack', online).some(seg => seg.kind === 'link'))
+  assert.ok(!describe({ $type: 'ApplyModifier', modifierName: 'Elsewhere' }, online).segs.some(seg => seg.kind === 'link'))
 })

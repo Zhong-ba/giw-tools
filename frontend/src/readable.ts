@@ -12,7 +12,8 @@ export type Tone = 'num' | 'str' | 'bool' | 'key' | 'param' | 'target' | 'raw'
 export type Seg =
   | { kind: 'text'; text: string; title?: string }
   | { kind: 'chip'; text: string; tone: Tone; title?: string; note?: string }
-  | { kind: 'link'; text: string; to: 'modifier' | 'ability' }
+  /** `elsewhere`: an ability defined in another file, looked up when clicked. */
+  | { kind: 'link'; text: string; to: 'modifier' | 'ability'; elsewhere?: boolean }
   | { kind: 'cond'; segs: Seg[]; title?: string }
 
 export interface Context {
@@ -23,6 +24,8 @@ export interface Context {
   /** Ability names defined in the file. */
   abilities: ReadonlySet<string>
   number: (value: number) => string
+  /** Ability names not defined in this file can be looked up in other files. */
+  crossFile?: boolean
 }
 
 export const plainContext: Context = { modifiers: new Set(), abilities: new Set(), number: value => String(value) }
@@ -190,7 +193,9 @@ type Formatter = (values: unknown[], ctx: Context) => Seg[]
 const nameLink = (to: 'modifier' | 'ability'): Formatter => ([value], ctx) => {
   if (typeof value !== 'string' || !value) return valueSegs(value, ctx)
   const known = to === 'modifier' ? ctx.modifiers : ctx.abilities
-  return known.has(value) ? [{ kind: 'link', text: value, to }] : [chip(value, 'key', `${to === 'modifier' ? 'Modifier' : 'Ability'} not defined in this file`)]
+  if (known.has(value)) return [{ kind: 'link', text: value, to }]
+  if (to === 'ability' && ctx.crossFile) return [{ kind: 'link', text: value, to, elsewhere: true }]
+  return [chip(value, 'key', `${to === 'modifier' ? 'Modifier' : 'Ability'} not defined in this file`)]
 }
 const listOf = (separator: string): Formatter => ([value], ctx) =>
   Array.isArray(value) ? joined(value.map(item => valueSegs(item, ctx)), separator) : valueSegs(value, ctx)
@@ -214,6 +219,13 @@ const FORMATTERS: Record<string, Formatter> = {
       [[...valueSegs(values[index], ctx), text(' → '), ...nameLink('modifier')([name], ctx)]])
     return parts.length ? joined(parts, '; ') : [chip('none', 'raw')]
   },
+}
+
+const ABILITY_FIELDS = new Set(['abilityName', 'targetAbilityName'])
+
+/** A field's value; ability names (as in config files' `abilities` lists) become links. */
+export function fieldSegs(key: string, value: unknown, ctx: Context): Seg[] {
+  return ABILITY_FIELDS.has(key) && typeof value === 'string' && value ? nameLink('ability')([value], ctx) : valueSegs(value, ctx)
 }
 
 type Piece = { text: string } | { keys: string[]; format?: string; fallback?: unknown; assumed?: boolean }

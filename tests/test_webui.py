@@ -878,6 +878,26 @@ class WebTests(unittest.TestCase):
         self.assertIn('without creating a job', response.text)
         self.assertEqual(self.client.get('/api/jobs').json(), [])
 
+    def test_binoutput_ability_lookup_finds_defining_file(self):
+        folder = self.dataset / 'BinOutput' / 'Ability' / 'Temp' / 'AvatarAbilities'
+        folder.mkdir(parents=True)
+        (folder / 'ConfigAbility_Avatar_Ambor.json').write_text(json.dumps([
+            {'Default': {'$type': 'ConfigAbility', 'abilityName': 'Avatar_Ambor_Attack', 'modifiers': {}}},
+            {'Default': {'abilityName': 'Avatar_Ambor_Skill', 'onAbilityStart': []}},
+        ]), encoding='utf-8')
+        (folder / 'Broken.json').write_text('{', encoding='utf-8')
+        avatar = self.dataset / 'BinOutput' / 'Avatar'
+        avatar.mkdir(parents=True)
+        (avatar / 'ConfigAvatar_Ambor.json').write_text(json.dumps({'abilities': [{'abilityName': 'Avatar_Ambor_Skill'}]}), encoding='utf-8')
+
+        response = self.client.get('/api/binoutput/ability', params={'name': 'Avatar_Ambor_Skill'})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {'name': 'Avatar_Ambor_Skill',
+                                           'files': ['Ability/Temp/AvatarAbilities/ConfigAbility_Avatar_Ambor.json']})
+        # Only definitions in Ability/ count: a config naming an ability does not define it.
+        self.assertEqual(self.client.get('/api/binoutput/ability', params={'name': 'Missing'}).status_code, 404)
+        self.assertEqual(self.client.get('/api/binoutput/ability', params={'name': ''}).status_code, 422)
+
     def test_binoutput_filename_search_matches_basename_and_caps_results(self):
         root = self.dataset / 'BinOutput'
         for folder in ('Avatar', 'Nested', 'SwordDirectory'):
@@ -1338,11 +1358,13 @@ class FileSearchTests(unittest.TestCase):
         stopped.set()
         self.assertEqual(warm(self.root, stopped), 0)
         logs = []
-        warmer = Warmer(lambda: self.root, 0, logs.append).start()
+        indexed = []
+        warmer = Warmer(lambda: self.root, 0, logs.append, then=indexed.append).start()
         self.assertTrue(warmer.done.wait(10))
         warmer.thread.join(5)
         self.assertFalse(warmer.thread.is_alive())
         self.assertIn('Cached BinOutput', logs[0])
+        self.assertEqual(indexed, [self.root])
         failed = Warmer(lambda: self.root / 'missing' / 'BinOutput', 3600, logs.append).start()
         self.assertTrue(failed.done.wait(10))
         failed.close()

@@ -575,7 +575,17 @@ The existing `GENSHIN_TOOLS_CONFIG` environment variable selects the profile.
   (`["A", "B", "MUL", "C", "ADD"]`) read as formulas (`A × B + C`). Names of the
   ability's override params (`abilitySpecials`) show their value. Modifier and
   ability names defined in the file are purple links that open and scroll to
-  their card. Every row ends with its raw `$type`, faintly, and clicking a row
+  their card. Ability names the file only refers to (the `abilities` lists of
+  `ConfigAvatar_*`, `ConfigMonster_*` and `ConfigGadget_*` files, `TriggerAbility`
+  and other actions naming another file's ability) are links marked ↗: clicking
+  one asks the server which file under `Ability/` defines it
+  (`/api/binoutput/ability?name=…`), opens that file and scrolls to the ability.
+  With a Character, Enemy or Gadget filter, a file outside the filter's list is
+  not opened; the viewer says where the ability is instead. The server builds
+  the name → file index by reading every ability file, which takes over ten
+  seconds for a full BinOutput, so the first link can be slow on a local
+  server; afterwards it is cached and rechecked every 5 minutes. The hosted
+  server builds it at startup, after warming the file cache. Every row ends with its raw `$type`, faintly, and clicking a row
   (or a card's `{ }` button) shows that node's JSON underneath, so the wording
   can be checked against the data. The game ships no definitions, so the
   wording is inferred from type and field names. Dotted wording is a guess

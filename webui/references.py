@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+from threading import Lock
 from time import monotonic
 
 from travelerKits import TRAVELER_IDS
@@ -196,6 +197,30 @@ def _index(root, folder, *, gadget=False):
     paths = sorted(path for path in (root / folder).rglob('*.json') if path.resolve().is_relative_to(root))
     signature = tuple((str(path), path.stat().st_mtime_ns, path.stat().st_size) for path in paths)
     return _definition_index(signature, gadget)
+
+
+_ability_lock = Lock()
+
+
+@lru_cache(maxsize=4)
+def _ability_files(root: Path, refresh_window: int) -> dict[str, tuple[str, ...]]:
+    found, _ = _index(root, 'Ability')
+    return {name: tuple(sorted(path.relative_to(root).as_posix() for path in paths)) for name, paths in found.items()}
+
+
+def ability_files(root: Path) -> dict[str, tuple[str, ...]]:
+    '''Ability name → the BinOutput files under `Ability/` that define it. The first build reads every
+    ability file (over 10 s for a full BinOutput); later calls reuse it, rechecking files every 5 minutes.'''
+    with _ability_lock:
+        return _ability_files(root, int(monotonic() // 300))
+
+
+def ability_location(config: dict, name: str) -> dict:
+    '''The files defining ability `name`, for links from configs and other ability files.'''
+    files = ability_files(binoutput_root(config)).get(name)
+    if not files:
+        raise FileNotFoundError(f'No ability file defines {name}.')
+    return {'name': name, 'files': list(files)}
 
 
 def _gadget_targets(root, index, name):

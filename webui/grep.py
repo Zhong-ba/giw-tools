@@ -258,10 +258,12 @@ def warm(root: Path, stop: threading.Event | None = None, chunk: int = 1048576) 
 class Warmer:
     '''Keeps a BinOutput cached: warms it now and then every `interval` seconds (0: only once) on a
     background thread. Re-reading cached files is cheap; it only touches the disk for files evicted
-    since, e.g. by a job loading TextMaps.'''
+    since, e.g. by a job loading TextMaps. `then(root)` runs after each pass, to build indexes from the
+    cached files.'''
 
-    def __init__(self, root: Callable[[], Path], interval: float, log: Callable[[str], None] = print):
-        self.root, self.interval, self.log = root, interval, log
+    def __init__(self, root: Callable[[], Path], interval: float, log: Callable[[str], None] = print,
+                 then: Callable[[Path], object] | None = None):
+        self.root, self.interval, self.log, self.then = root, interval, log, then
         self.stop = threading.Event()
         self.done = threading.Event()
         self.thread = threading.Thread(target=self._run, name='binoutput-warmer', daemon=True)
@@ -282,6 +284,8 @@ class Warmer:
                 total = warm(root, self.stop)
                 if not self.stop.is_set():
                     self.log(f'Cached BinOutput for search: {total / 1073741824:.1f} GiB in {monotonic() - started:.0f}s ({root.name}).')
+                if self.then and not self.stop.is_set():
+                    self.then(root)
             except (OSError, ValueError, KeyError) as error:
                 self.log(f'Could not cache BinOutput for search: {error}')
             self.done.set()

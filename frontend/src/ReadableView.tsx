@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { createContext, useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   Box, Braces, ChevronRight, CircleHelp, Clapperboard, Filter, GitBranch, Layers, Play, Repeat, ScrollText, Server,
@@ -8,7 +8,7 @@ import {
 import { cleanFloat32 } from './json'
 import type { AbilityIndex, Context, Rec, Seg } from './readable'
 import {
-  childLabel, describe, eventLabel, iconFor, indexAbilities, isAbility, isEventKey, isOpposite, isRecord, isTyped, keyLabel,
+  childLabel, describe, eventLabel, fieldSegs, iconFor, indexAbilities, isAbility, isEventKey, isOpposite, isRecord, isTyped, keyLabel,
   modifierId, modifierMap, predicateSegs, segText, summary, valueSegs,
 } from './readable'
 
@@ -42,6 +42,8 @@ interface Shared {
   number: (value: number) => string
   json: (value: unknown) => string
   reveal: (to: 'modifier' | 'ability', name: string, from?: string) => void
+  /** Opens the file that defines an ability this file only names. */
+  openAbility?: (name: string) => void
 }
 const SharedContext = createContext<Shared | null>(null)
 /** The enclosing ability: its element id and override params. */
@@ -62,23 +64,29 @@ function useOpen(id: string | undefined, initial: boolean): [boolean, (value: bo
 }
 
 function useDescribeContext(): Context {
-  const { index, number } = useShared()
+  const { index, number, openAbility } = useShared()
   const { specials } = useContext(AbilityContext)
-  return useMemo(() => ({ specials, modifiers: index.modifiers, abilities: index.abilities, number }), [specials, index, number])
+  return useMemo(() => ({ specials, modifiers: index.modifiers, abilities: index.abilities, number, crossFile: !!openAbility }),
+    [specials, index, number, openAbility])
 }
 
 // ---------------------------------------------------------------- pieces
 
 function Segs({ segs }: { segs: readonly Seg[] }) {
-  const { reveal } = useShared()
+  const { reveal, openAbility } = useShared()
   const ability = useContext(AbilityContext)
   return <>{segs.map((seg, index) => {
     if (seg.kind === 'text') return <span key={index} title={seg.title}>{seg.text}</span>
     if (seg.kind === 'chip') return <code key={index} className={`rd-chip rd-${seg.tone}`} title={seg.title}>
       {seg.text}{seg.note !== undefined && <small> = {seg.note}</small>}
     </code>
-    if (seg.kind === 'link') return <button key={index} type="button" className="rd-link"
-      title={`Go to the ${seg.to} ${seg.text}`} onClick={event => { event.stopPropagation(); reveal(seg.to, seg.text, ability.id) }}>{seg.text}</button>
+    if (seg.kind === 'link') return <button key={index} type="button" className={`rd-link${seg.elsewhere ? ' rd-link-out' : ''}`}
+      title={seg.elsewhere ? `Open the ability ${seg.text} in the file that defines it` : `Go to the ${seg.to} ${seg.text}`}
+      onClick={event => {
+        event.stopPropagation()
+        if (seg.elsewhere) openAbility?.(seg.text)
+        else reveal(seg.to, seg.text, ability.id)
+      }}>{seg.text}</button>
     return <span key={index} className="rd-if" title={seg.title}><b>if</b> <Segs segs={seg.segs} /></span>
   })}</>
 }
@@ -123,7 +131,7 @@ const isScalarList = (value: unknown) => Array.isArray(value) && value.every(isS
 
 function Field({ name, value }: { name: string; value: unknown }) {
   const ctx = useDescribeContext()
-  return <span className="rd-field"><span className="rd-key" title={name}>{name}</span> <Segs segs={valueSegs(value, ctx)} /></span>
+  return <span className="rd-field"><span className="rd-key" title={name}>{name}</span> <Segs segs={fieldSegs(name, value, ctx)} /></span>
 }
 
 /** Fields that are plain values, then a section per nested value. */
@@ -309,13 +317,19 @@ export interface ReadableEntry { label?: string; value: unknown }
  * `onXxx` lists as "When …" groups, predicates as "if …" pills and formulas in infix. Everything
  * renders lazily from the parsed JSON, so large files open collapsed.
  */
-export function ReadableView({ entries, cleanDecimals }: { entries: ReadableEntry[]; cleanDecimals: boolean }) {
+export function ReadableView({ entries, cleanDecimals, openAbility, focus }: {
+  entries: ReadableEntry[]; cleanDecimals: boolean
+  /** Opens another file's ability; without it, abilities this file only names are plain values. */
+  openAbility?: (name: string) => void
+  /** An ability to open and scroll to once the view shows. */
+  focus?: { name: string } | null
+}) {
   const [store] = useState(createStore)
   const index = useMemo(() => indexAbilities(entries.map(entry => entry.value)), [entries])
   const shared = useMemo<Shared>(() => {
     const number = (value: number) => String(cleanDecimals ? cleanFloat32(value) : value)
     return {
-      store, index, number,
+      store, index, number, openAbility,
       json: value => JSON.stringify(value, (_, item: unknown) => cleanDecimals && typeof item === 'number' ? cleanFloat32(item) : item, 2),
       reveal(to, name, from) {
         let target: string | undefined
@@ -339,7 +353,11 @@ export function ReadableView({ entries, cleanDecimals }: { entries: ReadableEntr
         })
       },
     }
-  }, [store, index, cleanDecimals])
+  }, [store, index, cleanDecimals, openAbility])
+  const latest = useRef(shared)
+  useEffect(() => { latest.current = shared })
+  // Only a new focus scrolls; later changes (such as Clean Decimals) leave the view where it is.
+  useEffect(() => { if (focus) latest.current.reveal('ability', focus.name) }, [focus])
   return <SharedContext.Provider value={shared}>
     <div className="readable-view">
       <p className="rd-note"><CircleHelp size={12} /> Wording is inferred from type and field names; dotted text is a guess. Click any row to see its JSON.</p>

@@ -30,7 +30,7 @@ from webui.datasets import parse_choice, prepared_datasets, resolve_choice
 from webui.grep import MAX_QUERY, FileSearch, Limits, SearchBusy, Warmer
 from webui.jobs import Job, JobManager, QueueFullError
 from webui.references import (
-    binoutput_path, binoutput_root, binoutput_search, binoutput_tree, character_references, enemy_references, gadget_references, gadget_rows, read_reference,
+    ability_files, ability_location, binoutput_path, binoutput_root, binoutput_search, binoutput_tree, character_references, enemy_references, gadget_references, gadget_rows, read_reference,
 )
 from webui.tools import TOOLS, LanguageInputs
 from webui.languages import language_results
@@ -184,7 +184,8 @@ def create_app(config: Path | None = None, jobs_root: Path | None = None,
             application.state.bot = None
             # A cold BinOutput takes ripgrep over 30 s to read from disk, past the search time limit.
             interval = float(os.environ.get('PAINMELO_WARM_INTERVAL', 1800))
-            warmer = Warmer(lambda: binoutput_root(load_config(profile)), interval) if interval >= 0 else None
+            # Building the ability index reads every ability file, so do it once the files are cached.
+            warmer = Warmer(lambda: binoutput_root(load_config(profile)), interval, then=ability_files) if interval >= 0 else None
             application.state.warmer = warmer.start() if warmer else None
         else:
             directory = working_directory()
@@ -522,6 +523,16 @@ def create_app(config: Path | None = None, jobs_root: Path | None = None,
             return binoutput_search(config, name)
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
+        except OSError as error:
+            raise HTTPException(409, str(error)) from error
+
+    @application.get('/api/binoutput/ability')
+    def find_ability(name: str = Query(..., min_length=1, max_length=200), config: dict = Depends(prepared)):
+        '''The BinOutput file that defines an ability, for the Readable view's ability links.'''
+        try:
+            return ability_location(config, name)
+        except FileNotFoundError as error:
+            raise HTTPException(404, str(error)) from error
         except OSError as error:
             raise HTTPException(409, str(error)) from error
 

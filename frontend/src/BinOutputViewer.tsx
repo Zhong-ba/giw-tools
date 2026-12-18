@@ -257,6 +257,10 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
   const find = useRef<FindHandle>(null)
   // A Find in Files result to show once its file has loaded.
   const pendingMatch = useRef<{ key: string; match: FindMatch } | null>(null)
+  // An ability to scroll to once its file has loaded (from an ability link in the Readable view).
+  const pendingAbility = useRef<{ key: string; name: string } | null>(null)
+  const [abilityFocus, setAbilityFocus] = useState<{ name: string } | null>(null)
+  const [lookup, setLookup] = useState('')
   const queryString = scopeQuery(source)
   const jobId = source.kind === 'job' ? source.id : null
   const legacyKey = references?.files.find(file => file.key === selected)?.legacyKey
@@ -321,6 +325,10 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
     api<{ text: string }>(endpoint, { signal: controller.signal }).then(result => {
       if (controller.signal.aborted) return
       setText(result.text)
+      if (pendingAbility.current?.key === selected) {
+        setAbilityFocus({ name: pendingAbility.current.name })
+        pendingAbility.current = null
+      }
       const pending = pendingMatch.current
       if (pending?.key === selected) {
         pendingMatch.current = null
@@ -451,7 +459,30 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
   const chooseFile = (value: string) => {
     if (value === selected) return
     setCopiedMode(null); setFocus(null); setHitIndex(0); setText(''); setError(''); setLoading(true); setSelected(value); setRawForSearch(false)
+    setAbilityFocus(null)
   }
+  // Ability links: find the file that defines the ability, open it and scroll to the ability.
+  const openAbilityNow = async (name: string) => {
+    setLookup(name); setError('')
+    try {
+      const { files } = await api<{ files: string[] }>(`/binoutput/ability?${new URLSearchParams({ name })}`)
+      const key = files[0]
+      if (related && !references?.files.some(file => file.key === key)) {
+        setError(`${name} is defined in ${key}, which is not among this filter's files. Set Filter By to None to open it.`)
+        return
+      }
+      setFilter('all')
+      if (key === selected) { setAbilityFocus({ name }); return }
+      pendingAbility.current = { key, name }
+      chooseFile(key)
+    }
+    catch (reason) { setError(`Could not open ${name}: ${message(reason)}`) }
+    finally { setLookup('') }
+  }
+  const openAbilityLatest = useRef(openAbilityNow)
+  useEffect(() => { openAbilityLatest.current = openAbilityNow })
+  // Stable, so the Readable view does not rebuild its links on every render.
+  const openAbility = useCallback((name: string) => { void openAbilityLatest.current(name) }, [])
   const viewMode = rawForSearch ? 'raw' : viewChoice ?? defaultView(selected)
   const readable = viewMode === 'readable' && parsed.value !== undefined
   const chooseView = (value: ViewMode) => {
@@ -507,6 +538,7 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
       {searching && <SearchBar inputRef={searchInput} label="Search game data" query={query} count={hits.length} index={hitIndex}
         onQuery={value => { setQuery(value); setHitIndex(0) }} onStep={step} onClose={() => setSearching(false)} />}
       {(error || parsed.error) && <div className="error-box" role="alert">{error || parsed.error}</div>}
+      {lookup && <div className="binoutput-lookup muted" role="status"><LoaderCircle size={13} className="spin" /> Finding {lookup}...</div>}
       {current?.id === 'attackInfo' && !readable && view.toc.length > 0 && !loading && <details className="reference-toc" open>
         <summary>Contents <span>{view.toc.length}</span></summary>
         <ol>{view.toc.map(entry => <li key={entry.line}><button onClick={() => setFocus({ line: entry.line })} title={entry.label}>
@@ -516,7 +548,8 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
       {loading ? <div className="empty"><LoaderCircle className="spin" />Loading BinOutput...</div> :
         !selected ? <div className="empty"><Braces size={28} /><p>{references?.files.length === 0 ? 'No relevant JSON files found.' : 'Select a JSON file from the tree.'}</p></div> :
           current && !matches[current.id].length ? <div className="empty"><Braces size={28} /><p>No {current.label} in this file.</p></div> :
-            text && readable ? <ReadableView key={`${selected}:${current?.id ?? 'all'}`} entries={readableEntries} cleanDecimals={cleanDecimals} /> :
+            text && readable ? <ReadableView key={`${selected}:${current?.id ?? 'all'}`} entries={readableEntries} cleanDecimals={cleanDecimals}
+              openAbility={skillReference ? undefined : openAbility} focus={abilityFocus} /> :
             text && (!skillReference || !parsed.error) && <JsonView key={`${selected}:${current?.id ?? 'all'}`} lines={view.lines} query={needle} active={activeHit} focus={focus ?? gadgetFocus} highlights={highlights} />}
     </div>
   </div>
