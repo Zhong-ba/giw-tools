@@ -560,6 +560,37 @@ The existing `GENSHIN_TOOLS_CONFIG` environment variable selects the profile.
   search, and copied data only; turn it off to inspect original numeric values.
   Large files remain
   virtualized, with a 16 MB per-file viewing limit.
+- **Readable view:** the **Readable / Raw JSON** switch above a file shows it as
+  cards and sentences instead of JSON. Ability files (`Ability/**`) open in
+  Readable by default; other files open as JSON until you pick a view, and that
+  choice is remembered in the browser. Each ability, and each of its modifiers,
+  is a collapsed card with a summary (for example "3 behaviours · 4 modifiers").
+  Mixins (`abilityMixins`, `modifierMixins`) are behaviour rows with a sentence
+  (`ButtonHoldChargeMixin` reads "Hold Normal Attack to charge for 0.12s in
+  Attack01, …"). `onXxx` action lists are green "When …" groups. Actions are
+  rows with an icon and short wording (`SetAnimatorTrigger` reads "Play
+  animation DoSkill"). `predicates` are amber "if …" pills on the action they
+  control; when the next action tests the opposite condition, its pill reads
+  "otherwise". Values are monospace chips. Reverse Polish expression arrays
+  (`["A", "B", "MUL", "C", "ADD"]`) read as formulas (`A × B + C`). Names of the
+  ability's override params (`abilitySpecials`) show their value. Modifier and
+  ability names defined in the file are purple links that open and scroll to
+  their card. Every row ends with its raw `$type`, faintly, and clicking a row
+  (or a card's `{ }` button) shows that node's JSON underneath, so the wording
+  can be checked against the data. The game ships no definitions, so the
+  wording is inferred from type and field names. Dotted wording is a guess
+  (including comparisons whose `logic` field is not set, which are assumed to be
+  the default `Greater`). About 130 of the most common action, predicate and
+  mixin types have hand-written wording (in `frontend/src/readable.ts`), which covers
+  about three quarters of the nodes in 7.3's ability files. Any other `$type`
+  reads as its name split into words, followed by its fields. Files that are not
+  ability files, and keys still scrambled in partly recovered data, use the
+  same generic view (scrambled keys are shown as they are). A modifier map
+  under a scrambled key is still recognized by its shape. Everything renders in
+  the browser from the JSON already loaded, with collapsed cards and lists of
+  100 at a time, so multi-megabyte files open quickly. **Ctrl+F** and Find in
+  Files results switch to Raw JSON, since search works on the JSON text; the
+  **Attack Info** and **GenerateElemBall** filters work in both views.
 - Text output files have the same search: the magnifier button above the
   preview (or **Ctrl+F** when the Game Data panel is closed) highlights matches,
   with Enter/Shift+Enter or the arrows to step through them. Selected text
@@ -640,7 +671,12 @@ Validation:
 python -m unittest discover -s tests -v
 npm.cmd --prefix frontend run build
 npm.cmd --prefix frontend run lint
+npm.cmd --prefix frontend test
 ```
+`npm test` runs the frontend's unit tests (`frontend/tests/*.test.ts`) with
+Node's built-in test runner. It needs Node 23.6 or later, which runs
+TypeScript directly, so modules under test (such as `src/readable.ts`) must not
+import `.tsx` files.
 
 ### Previewing the public site locally
 Before pushing, run `.\previewSite.bat` (options: `--port 8010`, `--nobuild`). It builds the

@@ -6,6 +6,8 @@ import { cleanFloat32, findJson, JSON_HIGHLIGHTS, sortKeys } from './json'
 import { JsonView } from './JsonView'
 import type { JsonHit } from './JsonView'
 import { FindInFiles } from './FindInFiles'
+import { ReadableView } from './ReadableView'
+import type { ReadableEntry } from './ReadableView'
 import type { FindHandle, FindMatch } from './FindInFiles'
 import { useFindShortcut } from './search'
 import { SearchBar } from './SearchBar'
@@ -50,6 +52,14 @@ const scopeQuery = (source: Source) => source.kind !== 'all' && source.kind !== 
 const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
 const size = (bytes: number | null) => bytes === null ? '' : bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(1)} MB`
 const PICKER_ROW_HEIGHT = 32
+type ViewMode = 'readable' | 'raw'
+const VIEW_KEY = 'binoutput-view'
+function storedView(): ViewMode | null {
+  try { const value = localStorage.getItem(VIEW_KEY); return value === 'readable' || value === 'raw' ? value : null }
+  catch { return null }
+}
+/** Ability files open in the Readable view unless the user picked a view; other files open as JSON. */
+const defaultView = (path: string): ViewMode => /(^|\/)Ability\//.test(path) ? 'readable' : 'raw'
 
 /**
  * Which case-insensitive occurrence of a Find in Files match's text the match is, counted in the raw
@@ -238,6 +248,9 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
   const [searching, setSearching] = useState(false)
   const [query, setQuery] = useState('')
   const [hitIndex, setHitIndex] = useState(0)
+  const [viewChoice, setViewChoice] = useState(storedView)
+  // Searching works on the JSON, so it shows Raw JSON until the next file or view choice.
+  const [rawForSearch, setRawForSearch] = useState(false)
   const searchInput = useRef<HTMLInputElement>(null)
   const findable = source.kind === 'all' && !skillReference
   const [panel, setPanel] = useState<'files' | 'find'>('files')
@@ -297,7 +310,7 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
   }, [jobId, queryString, related, linkedPath])
   // Steps the viewer's own search to the occurrence a Find in Files result points at.
   const showMatch = (body: string, match: FindMatch) => {
-    setFilter('all'); setFocus(null); setQuery(match.text); setHitIndex(occurrence(body, match)); setSearching(true)
+    setFilter('all'); setFocus(null); setQuery(match.text); setHitIndex(occurrence(body, match)); setSearching(true); setRawForSearch(true)
   }
   const canLoadFile = !related || !!references?.files.some(file => file.key === selected)
   useEffect(() => {
@@ -422,6 +435,7 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
   const step = (direction: number) => { if (hits.length) setHitIndex((Math.min(hitIndex, hits.length - 1) + direction + hits.length) % hits.length) }
   const openSearch = useCallback((selection = '') => {
     if (selection) { setQuery(selection); setHitIndex(0) }
+    setRawForSearch(true)
     setSearching(true); requestAnimationFrame(() => searchInput.current?.select())
   }, [])
   const openFind = useCallback((selection: string) => {
@@ -436,8 +450,18 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
   }
   const chooseFile = (value: string) => {
     if (value === selected) return
-    setCopiedMode(null); setFocus(null); setHitIndex(0); setText(''); setError(''); setLoading(true); setSelected(value)
+    setCopiedMode(null); setFocus(null); setHitIndex(0); setText(''); setError(''); setLoading(true); setSelected(value); setRawForSearch(false)
   }
+  const viewMode = rawForSearch ? 'raw' : viewChoice ?? defaultView(selected)
+  const readable = viewMode === 'readable' && parsed.value !== undefined
+  const chooseView = (value: ViewMode) => {
+    setViewChoice(value); setRawForSearch(false)
+    if (value === 'readable') setSearching(false)
+    try { localStorage.setItem(VIEW_KEY, value) } catch { /* storage unavailable */ }
+  }
+  const readableEntries = useMemo<ReadableEntry[]>(() => parsed.value === undefined ? [] : current
+    ? matches[current.id].map(match => ({ label: match.ability ? `${match.ability} · ${match.path}` : match.path, value: match.value }))
+    : [{ value: parsed.value }], [parsed, current, matches])
   const copy = async () => {
     setCopiedMode(null); setError('')
     try { await navigator.clipboard.writeText(view.lines.join('\n')); setCopiedMode(cleanDecimals) }
@@ -467,6 +491,11 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
     </aside>}
     <div className="preview-panel binoutput-preview">
       <div className="preview-header"><span title={selectedFile?.reasons.join('\n') ?? selected}>{selected || 'Select a JSON File'}</span><div>
+        {text && !loading && parsed.value !== undefined && <div className="view-switch" role="radiogroup" aria-label="File view">
+          {(['readable', 'raw'] as const).map(value => <button key={value} role="radio" aria-checked={viewMode === value}
+            className={viewMode === value ? 'selected' : ''} onClick={() => chooseView(value)}
+            title={value === 'readable' ? 'Show the file as cards and sentences' : 'Show the JSON'}>{value === 'readable' ? 'Readable' : 'Raw JSON'}</button>)}
+        </div>}
         {text && !loading && <button className="icon-button" onClick={() => openSearch()} aria-label="Search game data" title="Search (Ctrl+F)"><Search size={16} /></button>}
         {text && !loading && <button className="icon-button" onClick={() => { void copy() }} aria-label="Copy game data" title={current ? 'Copy filtered data' : 'Copy'}>{copiedMode === cleanDecimals ? <Check size={16} /> : <Copy size={16} />}</button>}
       </div></div>
@@ -478,7 +507,7 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
       {searching && <SearchBar inputRef={searchInput} label="Search game data" query={query} count={hits.length} index={hitIndex}
         onQuery={value => { setQuery(value); setHitIndex(0) }} onStep={step} onClose={() => setSearching(false)} />}
       {(error || parsed.error) && <div className="error-box" role="alert">{error || parsed.error}</div>}
-      {current?.id === 'attackInfo' && view.toc.length > 0 && !loading && <details className="reference-toc" open>
+      {current?.id === 'attackInfo' && !readable && view.toc.length > 0 && !loading && <details className="reference-toc" open>
         <summary>Contents <span>{view.toc.length}</span></summary>
         <ol>{view.toc.map(entry => <li key={entry.line}><button onClick={() => setFocus({ line: entry.line })} title={entry.label}>
           {entry.label}{entry.count > 1 && <span>{entry.count}</span>}
@@ -487,6 +516,7 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
       {loading ? <div className="empty"><LoaderCircle className="spin" />Loading BinOutput...</div> :
         !selected ? <div className="empty"><Braces size={28} /><p>{references?.files.length === 0 ? 'No relevant JSON files found.' : 'Select a JSON file from the tree.'}</p></div> :
           current && !matches[current.id].length ? <div className="empty"><Braces size={28} /><p>No {current.label} in this file.</p></div> :
+            text && readable ? <ReadableView key={`${selected}:${current?.id ?? 'all'}`} entries={readableEntries} cleanDecimals={cleanDecimals} /> :
             text && (!skillReference || !parsed.error) && <JsonView key={`${selected}:${current?.id ?? 'all'}`} lines={view.lines} query={needle} active={activeHit} focus={focus ?? gadgetFocus} highlights={highlights} />}
     </div>
   </div>
