@@ -596,6 +596,56 @@ export function indexAbilities(root: unknown): AbilityIndex {
   return index
 }
 
+// ---------------------------------------------------------------- open by default
+
+/** Keys that hold what people open a file for; sections holding them start open. */
+export const KEY_CONTENT = new Set(['attackInfo', 'animEvents', 'attackPattern', 'abilities'])
+
+/** Rough node count, stopping past `limit`. */
+export function weight(value: unknown, limit = 60): number {
+  let count = 0
+  const walk = (item: unknown) => {
+    if (count > limit) return
+    count++
+    if (Array.isArray(item)) item.forEach(walk)
+    else if (isRecord(item)) Object.values(item).forEach(walk)
+  }
+  walk(value)
+  return count
+}
+
+/** Whether `value` has a KEY_CONTENT key within `depth` levels, looking at no more than `budget` nodes. */
+export function holdsKeyContent(value: unknown, depth = 5, budget = 3000): boolean {
+  let seen = 0
+  const walk = (item: unknown, level: number): boolean => {
+    if (level > depth || ++seen > budget) return false
+    if (Array.isArray(item)) return item.some(child => walk(child, level + 1))
+    if (!isRecord(item)) return false
+    return Object.entries(item).some(([key, child]) => KEY_CONTENT.has(key) && child !== null && typeof child === 'object' || walk(child, level + 1))
+  }
+  return walk(value, 0)
+}
+
+/**
+ * Whether a nested section starts open: small ones always, and those that are or hold key content
+ * (with the sections on the way to it), or are their parent's only nested entry. `top` marks the
+ * entries of a file of many named entries (see namesEntries): those open only when small, key
+ * content or alone, so a file of many gadgets lists them closed.
+ */
+export function opensByDefault(key: string | null, value: unknown, { top = false, only = false } = {}): boolean {
+  if (weight(value) <= 12 || only || key !== null && KEY_CONTENT.has(key)) return true
+  return !top && holdsKeyContent(value)
+}
+
+/**
+ * Whether an object's keys are names of entries (`Ambor_Arrow_01`), as in a gadget file holding many
+ * gadgets, rather than field names (`combat`). Scrambled keys are ignored.
+ */
+export function namesEntries(keys: readonly string[]): boolean {
+  const readable = keys.filter(key => !isScrambled(key))
+  return readable.length > 1 && readable.filter(key => !/^[a-z][A-Za-z0-9]*$/.test(key)).length * 2 > readable.length
+}
+
 /** Element id of a modifier card inside an ability card. */
 export const modifierId = (abilityId: string, name: string) => `${abilityId}-modifier-${name}`
 

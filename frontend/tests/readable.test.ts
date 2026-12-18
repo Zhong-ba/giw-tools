@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  childLabel, compileTemplate, describe, eventLabel, fieldSegs, indexAbilities, isAbility, modifierMap, isOpposite, isScrambled, plainContext,
+  childLabel, compileTemplate, describe, eventLabel, fieldSegs, holdsKeyContent, indexAbilities, isAbility, modifierMap, namesEntries, opensByDefault, isOpposite, isScrambled, plainContext,
   predicateSegs, rpnText, segText, sentence, splitWords, summary, TEMPLATES, typeWords, valueSegs,
 } from '../src/readable.ts'
 import type { Context } from '../src/readable.ts'
@@ -151,4 +151,33 @@ test('links ability names to other files when lookups are on', () => {
   // Other fields and modifiers are never looked up elsewhere.
   assert.ok(!fieldSegs('abilityID', 'Avatar_Klee_Attack', online).some(seg => seg.kind === 'link'))
   assert.ok(!describe({ $type: 'ApplyModifier', modifierName: 'Elsewhere' }, online).segs.some(seg => seg.kind === 'link'))
+})
+
+test('opens sections that lead to attack data', () => {
+  const big = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`field${index}`, index]))
+  const atk = { attackInfo: { attackTag: 'NormalAttack_01', attackProperty: { ...big } }, ...big }
+  const arrow = { common: { ...big }, combat: { beHit: { ...big }, animEvents: { ATK01: atk } }, emotion: { ...big } }
+  // Small sections open; large plain ones stay closed.
+  assert.ok(opensByDefault('direction', { x: 1, y: 2 }))
+  assert.ok(!opensByDefault('emotion', arrow.emotion))
+  // Key content, and every section on the way to it, opens.
+  assert.ok(opensByDefault('combat', arrow.combat))
+  assert.ok(opensByDefault('animEvents', arrow.combat.animEvents))
+  assert.ok(opensByDefault('ATK01', atk))
+  assert.ok(opensByDefault('attackInfo', atk.attackInfo))
+  assert.ok(!opensByDefault('beHit', arrow.combat.beHit))
+  // An only nested entry opens.
+  assert.ok(opensByDefault('property', { ...big }, { only: true }))
+  // In a file of many gadgets, gadgets stay closed even though they hold attacks.
+  assert.ok(!opensByDefault('Ambor_Arrow_01', arrow, { top: true }))
+  assert.ok(opensByDefault('Ambor_Arrow_01', arrow, { top: true, only: true }))
+  assert.ok(holdsKeyContent(arrow) && !holdsKeyContent(arrow.emotion))
+  // Key names only count when they hold data.
+  assert.ok(!holdsKeyContent({ ...big, abilities: null }))
+})
+
+test('tells files of named entries from single configs', () => {
+  assert.ok(namesEntries(['Ambor_Arrow_01', 'Ambor_Arrow_02', 'Ambor_Baron']))
+  assert.ok(!namesEntries(['common', 'abilities', 'combat', 'EEGPBFJBLPD', 'BOPJAJCBLIN']))
+  assert.ok(!namesEntries(['Ambor_Arrow_01']))
 })

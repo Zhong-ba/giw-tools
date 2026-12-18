@@ -8,7 +8,7 @@ import {
 import { cleanFloat32 } from './json'
 import type { AbilityIndex, Context, Rec, Seg } from './readable'
 import {
-  childLabel, describe, eventLabel, fieldSegs, iconFor, indexAbilities, isAbility, isEventKey, isOpposite, isRecord, isTyped, keyLabel,
+  childLabel, describe, eventLabel, fieldSegs, iconFor, indexAbilities, opensByDefault, namesEntries, isAbility, isEventKey, isOpposite, isRecord, isTyped, keyLabel,
   modifierId, modifierMap, predicateSegs, segText, summary, valueSegs,
 } from './readable'
 
@@ -111,19 +111,6 @@ function Section({ id, title, className = '', initial, count, children }: {
   </div>
 }
 
-/** Rough node count, stopping at `limit`, to decide what opens by default. */
-function weight(value: unknown, limit = 60): number {
-  let count = 0
-  const walk = (item: unknown) => {
-    if (count > limit) return
-    count++
-    if (Array.isArray(item)) item.forEach(walk)
-    else if (isRecord(item)) Object.values(item).forEach(walk)
-  }
-  walk(value)
-  return count
-}
-
 const isScalar = (value: unknown) => value === null || typeof value !== 'object'
 const isScalarList = (value: unknown) => Array.isArray(value) && value.every(isScalar)
 
@@ -135,18 +122,24 @@ function Field({ name, value }: { name: string; value: unknown }) {
 }
 
 /** Fields that are plain values, then a section per nested value. */
-function Fields({ node, skip, labels }: { node: Rec; skip?: ReadonlySet<string>; labels?: Record<string, string> }) {
+function Fields({ node, skip, labels, top }: { node: Rec; skip?: ReadonlySet<string>; labels?: Record<string, string>; top?: boolean }) {
   const entries = Object.entries(node).filter(([key]) => !skip?.has(key))
   const plain = entries.filter(([, value]) => isScalar(value) || isScalarList(value) && (value as unknown[]).length <= 12)
   const nested = entries.filter(entry => !plain.includes(entry))
+  // A file of many named entries lists them closed; a single entity's top-level fields open as usual.
+  const collection = !!top && namesEntries(nested.map(([key]) => key))
   return <>
     {plain.length > 0 && <div className="rd-fields">{plain.map(([key, value]) => <Field key={key} name={key} value={value} />)}</div>}
-    {nested.map(([key, value]) => <Nested key={key} name={key} value={value} label={labels?.[key]} />)}
+    {nested.map(([key, value]) => <Nested key={key} name={key} value={value} label={labels?.[key]} top={collection} only={nested.length === 1} />)}
   </>
 }
 
 /** A nested value under `name`: an action list, an ability, a typed node or a plain object/array. */
-function Nested({ name, value, label = keyLabel(name) }: { name: string; value: unknown; label?: string }) {
+function Nested({ name, value, label = keyLabel(name), top, only }: {
+  name: string; value: unknown; label?: string
+  /** At the file's top level, and the only nested entry of its parent: see opensByDefault. */
+  top?: boolean; only?: boolean
+}) {
   if (isAbility(value)) return <AbilityCard node={value} variant={name === 'Default' ? undefined : name} />
   if (Array.isArray(value) && value.length && value.every(isTyped))
     return <Section title={<span className={isEventKey(name, value) ? 'rd-when' : 'rd-label'}>{childLabel(name)}</span>}
@@ -154,32 +147,40 @@ function Nested({ name, value, label = keyLabel(name) }: { name: string; value: 
   if (isTyped(value)) return <div className="rd-nested"><span className="rd-label" title={name}>{label}</span><TypedRow node={value} /></div>
   const size = Array.isArray(value) ? value.length : isRecord(value) ? Object.keys(value).length : 0
   return <Section title={<span className="rd-label" title={name}>{label}</span>} count={size}
-    initial={weight(value) <= 12}>{() => <Value value={value} />}</Section>
+    initial={opensByDefault(name, value, { top, only })}>{() => <Value value={value} />}</Section>
 }
 
-function Value({ value }: { value: unknown }) {
+function Value({ value, top }: { value: unknown; top?: boolean }) {
   const ctx = useDescribeContext()
   if (isAbility(value)) return <AbilityCard node={value} />
   if (isTyped(value)) return <TypedRow node={value} />
-  if (Array.isArray(value)) return <ArrayItems items={value} />
+  if (Array.isArray(value)) return <ArrayItems items={value} top={top} />
   if (isRecord(value)) {
     const values = Object.entries(value)
     if (values.length && values.every(([, item]) => isAbility(item)))
       return <>{values.map(([key, item]) => <AbilityCard key={key} node={item as Rec & { abilityName: string }} variant={key === 'Default' ? undefined : key} />)}</>
-    return <Fields node={value} />
+    return <Fields node={value} top={top} />
   }
   return <Segs segs={valueSegs(value, ctx)} />
 }
 
-function ArrayItems({ items }: { items: unknown[] }) {
+function ArrayItems({ items, top }: { items: unknown[]; top?: boolean }) {
   const [shown, setShown] = useState(PAGE)
   if (items.every(isTyped)) return <ActionList items={items} />
   if (isScalarList(items)) return <div className="rd-fields">{items.slice(0, shown).map((item, index) => <Field key={index} name={`#${index}`} value={item} />)}</div>
+  // Small flat entries (such as a config's `abilities` list) read best as one row each.
+  if (items.every(item => isRecord(item) && Object.keys(item).length <= 6 && Object.values(item).every(isScalar)))
+    return <div className="rd-rows">{items.slice(0, shown).map((item, index) => <div key={index} className="rd-fields rd-entry">
+      <span className="rd-index">#{index}</span>{Object.entries(item as Rec).map(([key, value]) => <Field key={key} name={key} value={value} />)}
+    </div>)}
+      {shown < items.length && <button type="button" className="rd-more" onClick={() => setShown(shown + PAGE)}>
+        Show {Math.min(PAGE, items.length - shown)} more of {items.length - shown}</button>}
+    </div>
   const abilities = items.some(item => isAbility(item) || isRecord(item) && Object.values(item).some(isAbility))
   const limit = abilities ? items.length : shown
   return <>
     {items.slice(0, limit).map((item, index) => abilities || isAbility(item) ? <Value key={index} value={item} />
-      : <Section key={index} title={<span className="rd-label">#{index}</span>} initial={weight(item) <= 12}>{() => <Value value={item} />}</Section>)}
+      : <Section key={index} title={<span className="rd-label">#{index}</span>} initial={opensByDefault(null, item, { top, only: items.length === 1 })}>{() => <Value value={item} />}</Section>)}
     {limit < items.length && <button type="button" className="rd-more" onClick={() => setShown(shown + PAGE)}>
       Show {Math.min(PAGE, items.length - limit)} more of {items.length - limit}</button>}
   </>
@@ -363,7 +364,7 @@ export function ReadableView({ entries, cleanDecimals, openAbility, focus }: {
       <p className="rd-note"><CircleHelp size={12} /> Wording is inferred from type and field names; dotted text is a guess. Click any row to see its JSON.</p>
       {entries.map((entry, position) => entry.label !== undefined
         ? <Section key={position} title={<span className="rd-label">{entry.label}</span>} initial={entries.length <= 3}>{() => <Value value={entry.value} />}</Section>
-        : <Value key={position} value={entry.value} />)}
+        : <Value key={position} value={entry.value} top />)}
     </div>
   </SharedContext.Provider>
 }

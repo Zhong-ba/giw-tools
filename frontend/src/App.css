@@ -418,6 +418,9 @@ body:has(.dialog.fullscreen[open] .binoutput-panel) { overflow: hidden; }
 .rd-fields .rd-field { margin: 0 12px 0 0; }
 .rd-field .rd-key { color: #6f7987; background: none; font: 10px "Cascadia Code", Consolas, monospace; }
 .rd-fields { display: flex; flex-wrap: wrap; row-gap: 2px; padding: 3px 4px; }
+.rd-entry { align-items: baseline; padding: 1px 4px; border-radius: 4px; }
+.rd-entry:hover { background: #172131; }
+.rd-index { width: 2.6em; flex-shrink: 0; color: #4f5a6a; font: 10px "Cascadia Code", Consolas, monospace; }
 .rd-children { margin-left: 13px; padding-left: 8px; border-left: 1px solid #1a2433; }
 .rd-nested > .rd-label { display: block; font-size: 11px; padding: 2px 4px 0; color: #8d98a8; font-weight: 500; }
 .rd-json { margin: 2px 0 6px 20px; padding: 8px 10px; max-height: 360px; overflow: auto; background: #0c121b; border: 1px solid #1f2c40; border-radius: 5px; font: 11px/1.5 "Cascadia Code", Consolas, monospace; color: #b8c0cb; white-space: pre; cursor: text; }

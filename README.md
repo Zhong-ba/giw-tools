@@ -596,9 +596,18 @@ The existing `GENSHIN_TOOLS_CONFIG` environment variable selects the profile.
   reads as its name split into words, followed by its fields. Files that are not
   ability files, and keys still scrambled in partly recovered data, use the
   same generic view (scrambled keys are shown as they are). A modifier map
-  under a scrambled key is still recognized by its shape. Everything renders in
-  the browser from the JSON already loaded, with collapsed cards and lists of
-  100 at a time, so multi-megabyte files open quickly. **Ctrl+F** and Find in
+  under a scrambled key is still recognized by its shape. Ability cards start
+  open only when the file has one ability, modifier cards when the ability has
+  at most two. Other sections start open when they are small (12 values or
+  fewer), are their parent's only nested entry, or are or contain key content
+  (`attackInfo`, `animEvents`, `attackPattern`, `abilities`; the list is
+  `KEY_CONTENT` in `frontend/src/readable.ts`), so opening a gadget shows
+  `combat › animEvents › ATK01 › attackInfo` already expanded. In a file of
+  many named entries, such as a `ConfigGadget_*` file of gadgets, the entries
+  themselves start closed. Lists of small flat entries, such as a config's
+  `abilities`, show one row per entry. Everything renders in the browser from
+  the JSON already loaded, and nothing inside a closed section is drawn, with
+  lists of 100 at a time, so multi-megabyte files open quickly. **Ctrl+F** and Find in
   Files results switch to Raw JSON, since search works on the JSON text; the
   **Attack Info** and **GenerateElemBall** filters work in both views.
 - Text output files have the same search: the magnifier button above the
