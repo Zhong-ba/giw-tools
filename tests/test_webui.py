@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 from threading import Event
+import subprocess
 import time
 import unittest
 import urllib.parse
@@ -779,6 +780,25 @@ class WebTests(unittest.TestCase):
             self.assertEqual(fake.call_count, 1)
         self.assertEqual(revisions, [dict(listing[0], downloaded=False)])
         self.assertEqual(self.client.get('/api/dataset/revisions?source=elsewhere').status_code, 404)
+        # Through an outage the last listing stands in, however old, then the commits prepared on this server.
+        later = time.monotonic() + 1000
+        with patch('webui.app.list_revisions', side_effect=OSError('unreachable')), \
+                patch('webui.app.time.monotonic', return_value=later):
+            self.assertEqual(self.client.get('/api/dataset/revisions?source=dimbreath').json(), revisions)
+            self.assertEqual(self.client.get('/api/dataset/revisions?source=gura').status_code, 502)
+            upstream = self.root / 'gura-upstream'
+            upstream.mkdir()
+            git = lambda *args: subprocess.run(['git', *args], check=True, capture_output=True, text=True).stdout.strip()
+            git('-C', str(upstream), 'init', '-q', '-b', 'main')
+            git('-C', str(upstream), '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                'commit', '-q', '--allow-empty', '-m', 'OSCBWin7.3.50')
+            commit = git('-C', str(upstream), 'rev-parse', 'HEAD')
+            cache = self.root / '.data' / 'YuanShenResources'
+            git('clone', '-q', '--bare', str(upstream), str(cache / 'repository.git'))
+            (cache / 'binoutput' / commit).mkdir(parents=True)
+            fallback = self.client.get('/api/dataset/revisions?source=gura').json()
+        self.assertEqual([(item['commit'], item['title'], item['downloaded']) for item in fallback],
+                         [(commit, 'OSCBWin7.3.50', True)])
         response = self.client.post('/api/jobs', json={
             'tool_id': 'other-languages', 'parameters': {'text': 'Amber'},
         })

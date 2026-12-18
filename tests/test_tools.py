@@ -2279,5 +2279,71 @@ class ToolTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'ExcelSource'):
             load_config()
 
+    def test_auto_update_holds_back_unreachable_sources(self):
+        import autoUpdate
+        import setupData
+        from dataSource import SOURCES, data_root, load_config
+
+        dimbreath, commit_dimbreath = self.make_repository('dimbreath', self.excel_fixture(
+            [{'id': 1, 'nameTextMapHash': 101}], self.dimbreath_maps(),
+            {'BinOutput/Monster/Aahigaru_Male_01_25050301.json': {'combat': {'property': {'weight': 50}}}}))
+        gura, commit_gura = self.make_repository('gura', {
+            'BinOutput/Monster/Aahigaru_Male_01_25050301.json': {'combat': {'property': {'weight': 50}}}})
+        path = self.work / 'scriptconfig.json'
+        config = dict(load_config(), DataSource='remote')
+        self.write_json(path, config)
+        status = lambda: json.loads((data_root(path) / autoUpdate.STATUS_FILE).read_text(encoding='utf-8'))
+        ready = lambda: json.loads((data_root(path) / 'ready.json').read_text(encoding='utf-8'))
+
+        @contextlib.contextmanager
+        def offline(upstream):  # the source's address stays the same but stops answering
+            away = upstream.with_name(upstream.name + '-offline')
+            upstream.rename(away)
+            try:
+                yield
+            finally:
+                away.rename(upstream)
+
+        with patch.dict(SOURCES['dimbreath'], url=dimbreath.as_uri()), patch.dict(SOURCES['gura'], url=gura.as_uri()):
+            with offline(gura):
+                self.assertEqual(autoUpdate.run(path), 1)  # nothing prepared yet, so nothing to fall back on
+            self.assertEqual(status()['result'], 'failed')
+            self.assertEqual(autoUpdate.run(path), 0)
+            self.assertEqual(status()['result'], 'updated')
+            first = ready()
+            self.assertEqual(autoUpdate.run(path), 0)
+            self.assertEqual(status()['result'], 'unchanged')
+
+            # GuraFoundation down: new Excel data still goes live, BinOutput stays.
+            self.write_json(dimbreath / 'ExcelBinOutput' / 'AvatarExcelConfigData.json', [{'id': 2, 'nameTextMapHash': 101}])
+            commit_dimbreath('CNRELWin7.4.0')
+            with offline(gura):
+                code = autoUpdate.run(path)
+                self.assertEqual(code, autoUpdate.EXIT_DEGRADED, (status(), self.stdout.getvalue()[-3000:]))
+            second = ready()
+            self.assertNotEqual(second['excel'], first['excel'])
+            self.assertEqual(second['binoutput'], first['binoutput'])
+            self.assertEqual((status()['result'], status()['unreachable']), ('updated', ['GuraFoundation/YuanShenResources']))
+            self.assertEqual(status()['after']['excel']['title'], 'CNRELWin7.4.0')
+            self.assertEqual(json.loads(path.read_text(encoding='utf-8')), config)  # the profile is never pinned
+
+            # DimbreathBot down: new BinOutput waits, since it is decoded against DimbreathBot's.
+            self.write_json(gura / 'BinOutput' / 'Monster' / 'Extra.json', {})
+            commit_gura('OSCBWin7.4.50')
+            with offline(dimbreath):
+                code = autoUpdate.run(path)
+                self.assertEqual(code, autoUpdate.EXIT_DEGRADED, (status(), self.stdout.getvalue()[-3000:]))
+            self.assertEqual(ready(), second)
+            self.assertEqual(status()['result'], 'unchanged')
+            self.assertTrue(any('waits until' in note for note in status()['notes']))
+            self.assertEqual(autoUpdate.run(path), 0)
+            self.assertNotEqual(ready()['binoutput'], second['binoutput'])
+            self.assertEqual(list(path.parent.glob('.autoupdate-*.json')), [])
+
+            config['ExcelRevision'] = second['excel']['commit']
+            self.write_json(path, config)
+            self.assertEqual(autoUpdate.run(path), 1)
+            self.assertIn('latest revision', status()['error'])
+
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,12 @@
+[Unit]
+Description=Prepare the newest Painmelo game data
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/painmelo-autoupdate.env
+ExecStart=/bin/bash /root/painmelo/deploy/autoupdate.sh
+TimeoutStartSec=6h
+Nice=10

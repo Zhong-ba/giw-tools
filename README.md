@@ -786,6 +786,28 @@ grow and are not pruned by this option. Historical BinOutput key recovery uses t
 latest readable reference; inspect its warnings for older revisions. Rerun the
 maintenance command after each update.
 
+#### Automatic data updates
+`autoUpdate.py` prepares the newest data without stopping the site (it never prunes, unlike
+`--all-revisions`). It first asks each source for its newest commit. A source that cannot be reached
+keeps the snapshot already prepared from it, so the other source still updates and the site keeps
+serving the last good data; new GuraFoundation BinOutput also waits while DimbreathBot is unreachable,
+because it is decoded against DimbreathBot's. It exits 0 (updated or nothing new), 75 (done, but a
+source was unreachable) or 1 (failed), and writes `.data/autoupdate-status.json`. While a source is
+down, the dataset picker lists the last fetched revisions, or the ones prepared on the server.
+
+To run it every 3 hours on the Docker host (the unit expects the clone at `/root/painmelo`):
+```bash
+cp deploy/painmelo-autoupdate.service deploy/painmelo-autoupdate.timer /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now painmelo-autoupdate.timer
+```
+`deploy/autoupdate.sh` runs it in a container from the `painmelo` image (capped at 5 GB of memory),
+keeps the last 60 logs in `/var/log/painmelo-autoupdate`, and can message a Discord webhook: put
+`PAINMELO_NOTIFY_WEBHOOK=<url>` in `/etc/painmelo-autoupdate.env`. You are told when new data goes
+live, and about a problem (failure, unreachable source) only once it has lasted a day
+(`PAINMELO_ALERT_AFTER`, in seconds), then once more when it is fixed. Updates use the code in the
+current image, so rebuild the image after pulling code changes. Check it with
+`systemctl list-timers painmelo-autoupdate.timer` and `journalctl -u painmelo-autoupdate`.
+
 Without Docker, run `python -m webui --hosted --host 0.0.0.0` behind an HTTPS
 reverse proxy.
 

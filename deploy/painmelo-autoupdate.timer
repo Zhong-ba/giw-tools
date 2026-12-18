@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for new Painmelo game data every 3 hours
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=3h
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

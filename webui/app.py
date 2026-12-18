@@ -312,19 +312,51 @@ def create_app(config: Path | None = None, jobs_root: Path | None = None,
         )
         return result.stdout.strip().strip("'") or None if result.returncode == 0 else None
 
+    def local_revisions(source: str) -> list[dict]:
+        '''The commits this server has prepared from a source, newest first, read from its own repository copy.'''
+        cache = cache_path(profile, source)
+        commits = sorted({path.name[:40] for path in (cache / 'datasets').glob('*')}
+                         | {path.name for path in (cache / 'binoutput').glob('*')})
+        commits = [commit for commit in commits if re.fullmatch(r'[0-9a-f]{40}', commit)]
+        if not commits:
+            return []
+        result = subprocess.run(['git', '--git-dir', str(cache / 'repository.git'), 'show', '-s',
+                                 '--format=%H%x09%cI%x09%s', *commits], capture_output=True, text=True, check=False)
+        rows = []
+        for line in result.stdout.splitlines():
+            commit, date, title = (line.split('\t', 2) + ['', ''])[:3]
+            if re.fullmatch(r'[0-9a-f]{40}', commit):
+                rows.append({'commit': commit, 'title': title.strip("'"), 'date': date})
+        return sorted(rows, key=lambda row: row['date'], reverse=True)
+
+    def source_revisions(source: str, limit: int = 30) -> list[dict]:
+        '''Recent commits from the hosting API, cached for 10 minutes.
+
+        When the source cannot be reached, the last listing (however old) or the commits prepared here stand in,
+        so the dataset picker keeps working through an outage.
+        '''
+        key = source if limit == 30 else f'{source}:{limit}'
+        cached = revision_cache.get(key)
+        if cached is None or time.monotonic() - cached[0] > 600:
+            try:
+                revision_cache[key] = cached = (time.monotonic(), list_revisions(source, limit))
+            except (OSError, ValueError, KeyError) as error:
+                if cached is not None:
+                    return cached[1]
+                fallback = local_revisions(source)
+                if not fallback:
+                    raise HTTPException(502, f'Could not list revisions of {SOURCES[source]["label"]}: {error}') from error
+                return fallback
+        return cached[1]
+
     @application.get('/api/dataset/revisions', response_model=list[Revision])
     def revisions(source: str):
         if source not in SOURCES:
             raise HTTPException(404, 'Unknown source.')
-        cached = revision_cache.get(source)
-        if cached is None or time.monotonic() - cached[0] > 600:
-            try:
-                revision_cache[source] = cached = (time.monotonic(), list_revisions(source))
-            except (OSError, ValueError, KeyError) as error:
-                raise HTTPException(502, f'Could not list revisions of {SOURCES[source]["label"]}: {error}') from error
+        listing = source_revisions(source)
         cache = cache_path(profile, source)
         downloaded = {path.name[:40] for path in (cache / 'datasets').glob('*')} | {path.name for path in (cache / 'binoutput').glob('*')}
-        return [Revision(**item, downloaded=item['commit'] in downloaded) for item in cached[1]]
+        return [Revision(**item, downloaded=item['commit'] in downloaded) for item in listing]
 
     @application.get('/api/datasets', response_model=PreparedDatasets)
     def datasets():
@@ -640,10 +672,7 @@ def create_app(config: Path | None = None, jobs_root: Path | None = None,
             options, older = [{'value': 'current', 'label': 'Active dataset', 'version': None}], None
             if is_remote(raw):
                 source, active = selected_sources(raw)['excel'], dataset(request).commit
-                cached = revision_cache.get(f'{source}:100')
-                if cached is None or time.monotonic() - cached[0] > 600:
-                    revision_cache[f'{source}:100'] = cached = (time.monotonic(), list_revisions(source, 100))
-                options, older = version_options(cached[1], active, game_version)
+                options, older = version_options(source_revisions(source, 100), active, game_version)
             old_path = raw.get('RepoPathOld')
             if old_path and (Path(old_path) / 'MappedExcelBinOutput_EN' / f'{table}.json').is_file():
                 options.append({'value': 'config', 'label': 'RepoPathOld (scriptconfig.json)', 'version': None})
