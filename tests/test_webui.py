@@ -1329,5 +1329,25 @@ class FileSearchTests(unittest.TestCase):
         self.assertTrue(timed['timed_out'])
 
 
+    def test_warming_reads_every_file_and_stops(self):
+        from threading import Event
+        from webui.grep import Warmer, warm
+        expected = sum(path.stat().st_size for path in self.root.rglob('*.json'))
+        self.assertEqual(warm(self.root, chunk=7), expected)
+        stopped = Event()
+        stopped.set()
+        self.assertEqual(warm(self.root, stopped), 0)
+        logs = []
+        warmer = Warmer(lambda: self.root, 0, logs.append).start()
+        self.assertTrue(warmer.done.wait(10))
+        warmer.thread.join(5)
+        self.assertFalse(warmer.thread.is_alive())
+        self.assertIn('Cached BinOutput', logs[0])
+        failed = Warmer(lambda: self.root / 'missing' / 'BinOutput', 3600, logs.append).start()
+        self.assertTrue(failed.done.wait(10))
+        failed.close()
+        self.assertFalse(failed.thread.is_alive())
+        self.assertIn('Could not cache', logs[1])
+
 if __name__ == '__main__':
     unittest.main()

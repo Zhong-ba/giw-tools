@@ -27,7 +27,7 @@ from enemyList import added_monsters, has_name, monster_set, version_options
 from setupData import excel_table_at, game_version, list_revisions
 from webui.bot import BotManager, BotState, QueueItem, RelayLogin, RelayPost, SettingsUpdate, WikiError, WikiRelay
 from webui.datasets import parse_choice, prepared_datasets, resolve_choice
-from webui.grep import MAX_QUERY, FileSearch, Limits, SearchBusy
+from webui.grep import MAX_QUERY, FileSearch, Limits, SearchBusy, Warmer
 from webui.jobs import Job, JobManager, QueueFullError
 from webui.references import (
     binoutput_path, binoutput_root, binoutput_search, binoutput_tree, character_references, enemy_references, gadget_references, gadget_rows, read_reference,
@@ -182,12 +182,19 @@ def create_app(config: Path | None = None, jobs_root: Path | None = None,
             application.state.jobs = JobManager(profile, store, per_client=3)
             application.state.jobs.purge(HOSTED_JOB_AGE)
             application.state.bot = None
+            # A cold BinOutput takes ripgrep over 30 s to read from disk, past the search time limit.
+            interval = float(os.environ.get('PAINMELO_WARM_INTERVAL', 1800))
+            warmer = Warmer(lambda: binoutput_root(load_config(profile)), interval) if interval >= 0 else None
+            application.state.warmer = warmer.start() if warmer else None
         else:
             directory = working_directory()
             application.state.jobs = JobManager(profile, jobs_folder(directory))
             application.state.bot = BotManager(directory / 'bot')
+            application.state.warmer = None
         application.state.relay = WikiRelay(public_only=hosted)
         yield
+        if application.state.warmer:
+            application.state.warmer.close()
         if application.state.bot:
             application.state.bot.stop()
         application.state.relay.close()

@@ -582,7 +582,12 @@ The existing `GENSHIN_TOOLS_CONFIG` environment variable selects the profile.
   The hosted server runs at most two searches at once (others get "Too many
   searches", HTTP 429), gives ripgrep two threads, and refuses regular
   expressions when ripgrep is missing, since a Python regex cannot be stopped
-  mid-search. The Docker image installs ripgrep.
+  mid-search. The Docker image installs ripgrep. Read from disk, a full
+  BinOutput takes ripgrep over 30 seconds, so the hosted server reads the active
+  dataset's BinOutput once in the background when it starts, and again every 30
+  minutes, to keep it in the operating system's file cache (cheap while it stays
+  cached). `PAINMELO_WARM_INTERVAL` sets the interval in seconds: `0` warms only
+  at startup, a negative value turns warming off.
 ### Bot page (posting to the wiki)
 - In a job's output window, tick `.wikitext`/`.lua` files and click **Add**, or
   click **All**, to add them to the bot queue. The target page comes from the

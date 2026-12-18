@@ -3,6 +3,7 @@
 Every search is capped in time, matches and files, and a semaphore limits how many run at once, so
 the hosted site stays responsive when many anonymous visitors search a multi-gigabyte BinOutput.
 """
+from collections.abc import Callable
 from dataclasses import dataclass
 import json
 import os
@@ -234,3 +235,55 @@ def walk(root: Path):
             path = parent / name
             if path.suffix.lower() == '.json' and not path.is_symlink():
                 yield path
+
+
+def warm(root: Path, stop: threading.Event | None = None, chunk: int = 1048576) -> int:
+    '''Reads every BinOutput JSON file once and discards it, so the operating system caches them and
+    the first search after a restart reads memory instead of disk. Memory use stays at one `chunk`.
+    Returns the bytes read; stops early when `stop` is set.'''
+    buffer = bytearray(chunk)
+    total = 0
+    for path in walk(root):
+        if stop is not None and stop.is_set():
+            break
+        try:
+            with path.open('rb', buffering=0) as file:
+                while read := file.readinto(buffer):
+                    total += read
+        except OSError:
+            continue
+    return total
+
+
+class Warmer:
+    '''Keeps a BinOutput cached: warms it now and then every `interval` seconds (0: only once) on a
+    background thread. Re-reading cached files is cheap; it only touches the disk for files evicted
+    since, e.g. by a job loading TextMaps.'''
+
+    def __init__(self, root: Callable[[], Path], interval: float, log: Callable[[str], None] = print):
+        self.root, self.interval, self.log = root, interval, log
+        self.stop = threading.Event()
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._run, name='binoutput-warmer', daemon=True)
+
+    def start(self) -> 'Warmer':
+        self.thread.start()
+        return self
+
+    def close(self) -> None:
+        self.stop.set()
+        self.thread.join(timeout=5)
+
+    def _run(self) -> None:
+        while not self.stop.is_set():
+            started = monotonic()
+            try:
+                root = self.root()
+                total = warm(root, self.stop)
+                if not self.stop.is_set():
+                    self.log(f'Cached BinOutput for search: {total / 1073741824:.1f} GiB in {monotonic() - started:.0f}s ({root.name}).')
+            except (OSError, ValueError, KeyError) as error:
+                self.log(f'Could not cache BinOutput for search: {error}')
+            self.done.set()
+            if not self.interval or self.stop.wait(self.interval):
+                break
