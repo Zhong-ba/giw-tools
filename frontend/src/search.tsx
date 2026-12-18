@@ -44,17 +44,42 @@ export function markMatches(nodes: ReactNode[], starts: number[], length: number
   })
 }
 
-/** Ctrl+F opens this search instead of the browser's while `enabled`. */
-export function useFindShortcut(enabled: boolean, open: () => void) {
+/**
+ * The text selected on the page, to seed a search as editors do: the selection in a focused text field,
+ * or else the document's. Empty when nothing is selected, the selection spans lines or is too long, or
+ * it sits in a search box (there Ctrl+F only reselects the query).
+ */
+export function selectedText(limit = 200): string {
+  const active = document.activeElement
+  let text = ''
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+    if (active.closest('[role="search"]')) return ''
+    try { text = active.value.slice(active.selectionStart ?? 0, active.selectionEnd ?? 0) }
+    catch { text = '' }
+  } else {
+    const selection = window.getSelection()
+    if (selection?.anchorNode instanceof Node && selection.anchorNode.parentElement?.closest('[role="search"]')) return ''
+    text = selection?.toString() ?? ''
+  }
+  return !text.trim() || /[\r\n]/.test(text) || text.length > limit ? '' : text
+}
+
+/**
+ * Ctrl+F (Cmd+F on a Mac) opens this search instead of the browser's while `enabled`, seeded with the
+ * selected text if any. Ctrl+Shift+F calls `openFiles` instead when given (Find in Files).
+ */
+export function useFindShortcut(enabled: boolean, open: (selection: string) => void, openFiles?: (selection: string) => void) {
   useEffect(() => {
     if (!enabled) return
     const onKey = (event: globalThis.KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') {
         event.preventDefault()
-        open()
+        const text = selectedText()
+        if (event.shiftKey && openFiles) openFiles(text)
+        else open(text)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [enabled, open])
+  }, [enabled, open, openFiles])
 }

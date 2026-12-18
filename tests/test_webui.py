@@ -904,6 +904,34 @@ class WebTests(unittest.TestCase):
         self.assertEqual(binoutput_search({'RepoPath': str(self.dataset), 'BinPath': str(other)}, 'sword'),
                          {'entries': [{'key': 'DifferentSword.json', 'name': 'DifferentSword.json'}], 'truncated': False})
 
+    def test_binoutput_find_in_files_endpoint(self):
+        root = self.dataset / 'BinOutput'
+        (root / 'Avatar').mkdir(parents=True)
+        (root / 'Avatar' / 'Config.json').write_text('{\n  "$type": "GenerateElemBall",\n  "note": "elemballs"\n}\n', encoding='utf-8')
+        (root / 'notes.txt').write_text('GenerateElemBall', encoding='utf-8')
+        response = self.client.get('/api/binoutput/find', params={'query': 'generateelemball'})
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual([file['key'] for file in result['files']], ['Avatar/Config.json'])
+        self.assertEqual(result['files'][0]['matches'][0], {
+            'line': 2, 'column': 12, 'text': 'GenerateElemBall', 'preview': '"$type": "GenerateElemBall",',
+            'start': 10, 'end': 26, 'prefix': False, 'suffix': False})
+        self.assertEqual(self.client.get('/api/binoutput/find', params={'query': 'elemball', 'word': True}).json()['matches'], 0)
+        self.assertEqual(self.client.get('/api/binoutput/find', params={'query': 'elemball', 'case': True}).json()['matches'], 1)
+        for params in ({'query': ''}, {'query': 'x' * 201}):
+            self.assertEqual(self.client.get('/api/binoutput/find', params=params).status_code, 422)
+        self.assertEqual(self.client.get('/api/binoutput/find', params={'query': 'a(', 'regex': True}).status_code, 400)
+        from webui.grep import SearchBusy
+        with patch('webui.grep.FileSearch.search', side_effect=SearchBusy('busy')):
+            self.assertEqual(self.client.get('/api/binoutput/find', params={'query': 'x'}).status_code, 429)
+        with patch('webui.grep.find_ripgrep', return_value=None):
+            with TestClient(create_app(self.config, self.jobs, self.root / 'no-frontend', hosted=True)) as client:
+                headers = {'X-Client-Id': 'a' * 32}
+                self.assertEqual(client.get('/api/binoutput/find', headers=headers,
+                                            params={'query': 'Generate', 'regex': True}).status_code, 400)
+                found = client.get('/api/binoutput/find', headers=headers, params={'query': 'Generate'}).json()
+                self.assertEqual((found['engine'], found['matches']), ('python', 1))
+
     def test_binoutput_compact_folders_stop_at_files_or_branches(self):
         root = self.dataset / 'BinOutput'
         for relative in ('Chain/Only/Fork/Left/Leaf/A.json', 'Chain/Only/Fork/Right/B.json',
@@ -1208,6 +1236,97 @@ class WebTests(unittest.TestCase):
         self.assertNotRegex(log, r'\[\d+:\d+\] INFO +\[\d+:\d+\]')
         self.assertEqual(self.client.get('/api/characters').json()[0]['name'], 'Amber')
         self.assertFalse((self.root / 'existing-output').exists())
+
+
+class FileSearchTests(unittest.TestCase):
+    '''The Find in Files engines must agree, so the hosted ripgrep search and the local fallback match.'''
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        files = {
+            'Avatar/A.json': '[\n  {\n    "abilityName": "Avatar_Ambor_Arrow",\n    "$type": "GenerateElemBall"\n  }\n]\n',
+            'Avatar/B.json': '{\r\n  "name": "\u00e9t\u00e9 Ambor ambor AMBOR"\r\n}\r\n',
+            'Gadget/Long.json': '{"x": "' + 'y' * 500 + 'Ambor' + 'z' * 500 + '"}',
+            'Gadget/Many.json': '\n'.join(f'"Ambor{index}",' for index in range(80)),
+            'Ignored.txt': 'Ambor',
+        }
+        for name, text in files.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_bytes(text.encode('utf-8'))
+        (self.root / 'Gadget' / 'Bom.json').write_bytes('\ufeff"Ambor"'.encode('utf-8'))
+        from webui.grep import FileSearch, Limits, find_ripgrep
+        self.engines = {'python': lambda limits=Limits(): FileSearch(limits, ripgrep='')}
+        if find_ripgrep():
+            self.engines['ripgrep'] = lambda limits=Limits(): FileSearch(limits)
+
+    def search(self, engine, query, limits=None, **options):
+        from webui.grep import Limits
+        result = self.engines[engine](limits or Limits()).search(self.root, query, **options)
+        self.assertEqual(result['engine'], engine)
+        return result
+
+    def test_matches_options_and_previews(self):
+        for engine in self.engines:
+            with self.subTest(engine=engine):
+                result = self.search(engine, 'ambor')
+                self.assertEqual([file['key'] for file in result['files']],
+                                 ['Avatar/A.json', 'Avatar/B.json', 'Gadget/Bom.json', 'Gadget/Long.json', 'Gadget/Many.json'])
+                self.assertFalse(result['truncated'] or result['timed_out'])
+                first = result['files'][0]['matches'][0]
+                self.assertEqual((first['line'], first['column'], first['text']), (3, 27, 'Ambor'))
+                self.assertEqual(first['preview'][first['start']:first['end']], 'Ambor')
+                accented = result['files'][1]['matches']
+                self.assertEqual([(match['line'], match['column'], match['text']) for match in accented],
+                                 [(2, 15, 'Ambor'), (2, 21, 'ambor'), (2, 27, 'AMBOR')])
+                self.assertFalse(accented[0]['preview'].endswith('\r'))
+                self.assertEqual(result['files'][2]['matches'][0]['column'], 1)
+                long = result['files'][3]['matches'][0]
+                self.assertEqual(long['column'], 507)
+                self.assertTrue(long['prefix'] and long['suffix'])
+                self.assertEqual(long['preview'][long['start']:long['end']], 'Ambor')
+                self.assertLessEqual(len(long['preview']), 160)
+                self.assertEqual(len(result['files'][4]['matches']), 50)
+                self.assertTrue(result['files'][4]['more'])
+
+                self.assertEqual(self.search(engine, 'ambor', case=True)['matches'], 1)
+                worded = self.search(engine, 'ambor', word=True)
+                self.assertEqual([file['key'] for file in worded['files']], ['Avatar/B.json', 'Gadget/Bom.json'])
+                regex = self.search(engine, r'Ambor\d{2}', regex=True)
+                self.assertEqual(regex['matches'], 50)
+                self.assertEqual(regex['files'][0]['matches'][0]['text'], 'Ambor10')
+                self.assertEqual(self.search(engine, '"$type"')['matches'], 1)
+                self.assertEqual(self.search(engine, 'Ambor.Arrow')['matches'], 0)
+                with self.assertRaises(ValueError):
+                    self.search(engine, 'a(', regex=True)
+
+    def test_limits(self):
+        from webui.grep import Limits, SearchBusy
+        for engine in self.engines:
+            with self.subTest(engine=engine):
+                result = self.search(engine, 'ambor', Limits(max_matches=3))
+                self.assertEqual(result['matches'], 3)
+                self.assertTrue(result['truncated'])
+                result = self.search(engine, 'ambor', Limits(max_files=2))
+                self.assertEqual(len(result['files']), 2)
+                self.assertTrue(result['truncated'])
+                for query in ('', '  ', 'x' * 201, 'a\nb'):
+                    with self.assertRaises(ValueError):
+                        self.search(engine, query)
+        from webui.grep import FileSearch
+        search = FileSearch(Limits(python_regex=False), concurrent=1, ripgrep='')
+        with self.assertRaises(ValueError):
+            search.search(self.root, '(a+)+$', regex=True)
+        self.assertEqual(search.search(self.root, 'ambor')['engine'], 'python')
+        self.assertTrue(search.slots.acquire(blocking=False))
+        try:
+            with self.assertRaises(SearchBusy):
+                search.search(self.root, 'ambor')
+        finally:
+            search.slots.release()
+        timed = FileSearch(Limits(timeout=0), ripgrep='').search(self.root, 'ambor')
+        self.assertTrue(timed['timed_out'])
 
 
 if __name__ == '__main__':

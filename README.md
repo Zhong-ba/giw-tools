@@ -551,7 +551,8 @@ The existing `GENSHIN_TOOLS_CONFIG` environment variable selects the profile.
   are sorted alphabetically, and **Row Highlights** toggles individual rules
   for `attackTag`, `hitImpulseType`, `elementDurability`, `enBreak`,
   `attenuationTag`, `attenuationGroup`, and `strikeType: Blunt` (all on by
-  default). **Ctrl+F** searches the open file instead of the page; copying
+  default). **Ctrl+F** (Cmd+F on a Mac) searches the open file instead of the
+  page, starting from the selected text if any (as in VS Code); copying
   includes the full file or currently filtered data. **Clean Decimals** is on
   by default: it removes float32 extraction noise (for example,
   `0.26600000262260437` becomes `0.266`) using the character tool's round-trip
@@ -561,7 +562,27 @@ The existing `GENSHIN_TOOLS_CONFIG` environment variable selects the profile.
   virtualized, with a 16 MB per-file viewing limit.
 - Text output files have the same search: the magnifier button above the
   preview (or **Ctrl+F** when the Game Data panel is closed) highlights matches,
-  with Enter/Shift+Enter or the arrows to step through them.
+  with Enter/Shift+Enter or the arrows to step through them. Selected text
+  seeds the search here too.
+- **Find in Files:** with Filter By **None**, the BinOutput Viewer's sidebar has
+  a **Search** tab that searches the text of every BinOutput JSON file in the
+  selected dataset, like VS Code's Find in Files. Type a query and press Enter
+  (it does not search on every keystroke); the toggles match case, whole words,
+  or treat the query as a regular expression. Results list each file with its
+  matching lines; clicking one opens the file and steps the file search to that
+  match (with **Clean Decimals** on, a raw number may display differently and
+  then not be found in the formatted file). **Ctrl+Shift+F** opens the tab and
+  searches the selected text. Searches are bounded: at most 1,000 matches in
+  200 files (50 per file), files over 16 MB are skipped, and a search stops
+  after 60 seconds locally or 10 seconds hosted, saying when results are
+  incomplete. The server uses [ripgrep](https://github.com/BurntSushi/ripgrep)
+  (`rg` on `PATH`, or the path in `PAINMELO_RG`) when installed, which searches
+  a full BinOutput in a second or two; otherwise a slower Python scan. Regular
+  expressions follow ripgrep's syntax with ripgrep and Python's without it.
+  The hosted server runs at most two searches at once (others get "Too many
+  searches", HTTP 429), gives ripgrep two threads, and refuses regular
+  expressions when ripgrep is missing, since a Python regex cannot be stopped
+  mid-search. The Docker image installs ripgrep.
 ### Bot page (posting to the wiki)
 - In a job's output window, tick `.wikitext`/`.lua` files and click **Add**, or
   click **All**, to add them to the bot queue. The target page comes from the

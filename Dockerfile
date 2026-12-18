@@ -3,7 +3,7 @@
 FROM python:3.12-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git nodejs npm libgl1 libglib2.0-0 libxkbcommon0 libfontconfig1 libdbus-1-3 \
+    && apt-get install -y --no-install-recommends git nodejs npm ripgrep libgl1 libglib2.0-0 libxkbcommon0 libfontconfig1 libdbus-1-3 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

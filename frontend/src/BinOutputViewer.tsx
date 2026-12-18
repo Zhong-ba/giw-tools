@@ -5,6 +5,8 @@ import type { Character, PickerItem } from './api'
 import { cleanFloat32, findJson, JSON_HIGHLIGHTS, sortKeys } from './json'
 import { JsonView } from './JsonView'
 import type { JsonHit } from './JsonView'
+import { FindInFiles } from './FindInFiles'
+import type { FindHandle, FindMatch } from './FindInFiles'
 import { useFindShortcut } from './search'
 import { SearchBar } from './SearchBar'
 import { updateToolQuery } from './toolUrl'
@@ -48,6 +50,23 @@ const scopeQuery = (source: Source) => source.kind !== 'all' && source.kind !== 
 const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
 const size = (bytes: number | null) => bytes === null ? '' : bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(1)} MB`
 const PICKER_ROW_HEIGHT = 32
+
+/**
+ * Which case-insensitive occurrence of a Find in Files match's text the match is, counted in the raw
+ * file, so the viewer's own search can step to the same one in the formatted view.
+ */
+function occurrence(text: string, match: FindMatch) {
+  let offset = 0
+  for (let number = 1; number < match.line && offset !== -1; number++) {
+    const next = text.indexOf('\n', offset)
+    offset = next === -1 ? -1 : next + 1
+  }
+  const target = offset === -1 ? text.length : offset + match.column
+  const needle = match.text.toLowerCase(), lower = text.toLowerCase()
+  let index = 0
+  for (let at = lower.indexOf(needle); at !== -1 && at < target; at = lower.indexOf(needle, at + needle.length)) index++
+  return index
+}
 
 function FilterPicker({ label, value, options, onChange }: {
   label: string; value: string; options: { value: string; label: string }[] | null; onChange: (value: string) => void
@@ -220,6 +239,11 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
   const [query, setQuery] = useState('')
   const [hitIndex, setHitIndex] = useState(0)
   const searchInput = useRef<HTMLInputElement>(null)
+  const findable = source.kind === 'all' && !skillReference
+  const [panel, setPanel] = useState<'files' | 'find'>('files')
+  const find = useRef<FindHandle>(null)
+  // A Find in Files result to show once its file has loaded.
+  const pendingMatch = useRef<{ key: string; match: FindMatch } | null>(null)
   const queryString = scopeQuery(source)
   const jobId = source.kind === 'job' ? source.id : null
   const legacyKey = references?.files.find(file => file.key === selected)?.legacyKey
@@ -271,13 +295,25 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
     }).catch(reason => { if (!controller.signal.aborted) { setError(message(reason)); setLoading(false) } })
     return () => controller.abort()
   }, [jobId, queryString, related, linkedPath])
+  // Steps the viewer's own search to the occurrence a Find in Files result points at.
+  const showMatch = (body: string, match: FindMatch) => {
+    setFilter('all'); setFocus(null); setQuery(match.text); setHitIndex(occurrence(body, match)); setSearching(true)
+  }
   const canLoadFile = !related || !!references?.files.some(file => file.key === selected)
   useEffect(() => {
     if (!selected || !canLoadFile) return
     const controller = new AbortController()
     const endpoint = jobId ? `/jobs/${jobId}/references/${encodePath(legacyKey ?? selected)}`
       : `/binoutput/file?path=${encodeURIComponent(selected)}${queryString ? `&${queryString}` : ''}${skillReference ? `&snapshot=${skillReference.snapshot}` : ''}`
-    api<{ text: string }>(endpoint, { signal: controller.signal }).then(result => { if (!controller.signal.aborted) setText(result.text) })
+    api<{ text: string }>(endpoint, { signal: controller.signal }).then(result => {
+      if (controller.signal.aborted) return
+      setText(result.text)
+      const pending = pendingMatch.current
+      if (pending?.key === selected) {
+        pendingMatch.current = null
+        showMatch(result.text, pending.match)
+      }
+    })
       .catch(reason => { if (!controller.signal.aborted) setError(message(reason)) })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
@@ -384,9 +420,20 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
   }, [needle, view])
   const activeHit = hits.length ? hits[Math.min(hitIndex, hits.length - 1)] : undefined
   const step = (direction: number) => { if (hits.length) setHitIndex((Math.min(hitIndex, hits.length - 1) + direction + hits.length) % hits.length) }
-  const openSearch = useCallback(() => { setSearching(true); requestAnimationFrame(() => searchInput.current?.select()) }, [])
-  useFindShortcut(true, openSearch)
+  const openSearch = useCallback((selection = '') => {
+    if (selection) { setQuery(selection); setHitIndex(0) }
+    setSearching(true); requestAnimationFrame(() => searchInput.current?.select())
+  }, [])
+  const openFind = useCallback((selection: string) => {
+    setPanel('find'); find.current?.seed(selection)
+  }, [])
+  useFindShortcut(true, openSearch, findable ? openFind : undefined)
   const chooseFilter = (value: Filter) => { setCopiedMode(null); setFocus(null); setHitIndex(0); setFilter(value) }
+  const openMatch = (key: string, match: FindMatch) => {
+    if (key === selected && text && !loading) { pendingMatch.current = null; showMatch(text, match); return }
+    pendingMatch.current = { key, match }
+    chooseFile(key)
+  }
   const chooseFile = (value: string) => {
     if (value === selected) return
     setCopiedMode(null); setFocus(null); setHitIndex(0); setText(''); setError(''); setLoading(true); setSelected(value)
@@ -399,8 +446,12 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
   const selectedFile = references?.files.find(file => file.key === selected)
   return <div className={`binoutput-layout${skillReference ? ' ai-reference-layout' : ''}`}>
     {!skillReference && <aside className="binoutput-tree" aria-label="BinOutput File Tree">
-      <div className="binoutput-tree-title">{related ? `${references?.character ?? 'Relevant Files'}${references ? ` (${references.files.length})` : ''}` : 'BinOutput'}</div>
-      {term ? nameResults?.error ? <div className="error-box" role="alert">{nameResults.error}</div>
+      {findable ? <div className="binoutput-tree-tabs" role="tablist" aria-label="BinOutput Sidebar">
+        <button role="tab" aria-selected={panel === 'files'} onClick={() => setPanel('files')}><FolderOpen size={13} />Files</button>
+        <button role="tab" aria-selected={panel === 'find'} onClick={() => openFind('')} title="Find in Files (Ctrl+Shift+F)"><Search size={13} />Search</button>
+      </div> : <div className="binoutput-tree-title">{related ? `${references?.character ?? 'Relevant Files'}${references ? ` (${references.files.length})` : ''}` : 'BinOutput'}</div>}
+      {findable && <FindInFiles ref={find} hidden={panel !== 'find'} selected={selected} onOpen={openMatch} />}
+      {findable && panel === 'find' ? null : term ? nameResults?.error ? <div className="error-box" role="alert">{nameResults.error}</div>
         : !nameResults ? <span className="muted" role="status">{related && error ? 'Could not load filenames.' : 'Searching filenames...'}</span>
         : <>
           {!nameResults.entries.length && <span className="muted" role="status">No matching filenames.</span>}
@@ -416,7 +467,7 @@ function Browser({ source, highlights, cleanDecimals, filename, link, listings, 
     </aside>}
     <div className="preview-panel binoutput-preview">
       <div className="preview-header"><span title={selectedFile?.reasons.join('\n') ?? selected}>{selected || 'Select a JSON File'}</span><div>
-        {text && !loading && <button className="icon-button" onClick={openSearch} aria-label="Search game data" title="Search (Ctrl+F)"><Search size={16} /></button>}
+        {text && !loading && <button className="icon-button" onClick={() => openSearch()} aria-label="Search game data" title="Search (Ctrl+F)"><Search size={16} /></button>}
         {text && !loading && <button className="icon-button" onClick={() => { void copy() }} aria-label="Copy game data" title={current ? 'Copy filtered data' : 'Copy'}>{copiedMode === cleanDecimals ? <Check size={16} /> : <Copy size={16} />}</button>}
       </div></div>
       {text && !loading && parsed.value !== undefined && <div className="reference-filters" role="group" aria-label="Filter game data">

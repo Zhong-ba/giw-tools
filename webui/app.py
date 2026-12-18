@@ -27,9 +27,10 @@ from enemyList import added_monsters, has_name, monster_set, version_options
 from setupData import excel_table_at, game_version, list_revisions
 from webui.bot import BotManager, BotState, QueueItem, RelayLogin, RelayPost, SettingsUpdate, WikiError, WikiRelay
 from webui.datasets import parse_choice, prepared_datasets, resolve_choice
+from webui.grep import MAX_QUERY, FileSearch, Limits, SearchBusy
 from webui.jobs import Job, JobManager, QueueFullError
 from webui.references import (
-    binoutput_path, binoutput_search, binoutput_tree, character_references, enemy_references, gadget_references, gadget_rows, read_reference,
+    binoutput_path, binoutput_root, binoutput_search, binoutput_tree, character_references, enemy_references, gadget_references, gadget_rows, read_reference,
 )
 from webui.tools import TOOLS, LanguageInputs
 from webui.languages import language_results
@@ -157,6 +158,10 @@ def create_app(config: Path | None = None, jobs_root: Path | None = None,
     assets = frontend or ROOT / 'frontend' / 'dist'
     settings_file = data_root(profile) / 'webui.json'
     default_directory = jobs_root.parent if jobs_root else data_root(profile) / 'webui'
+
+    # Hosted, many anonymous visitors share an 8 GB server: fewer, shorter searches on fewer threads.
+    file_search = FileSearch(Limits(timeout=10, threads=2, python_regex=False), concurrent=2) if hosted \
+        else FileSearch(Limits(timeout=60), concurrent=4)
 
     def working_directory() -> Path:
         try:
@@ -508,6 +513,19 @@ def create_app(config: Path | None = None, jobs_root: Path | None = None,
     def search_binoutput(name: str = Query(..., min_length=1, max_length=120), config: dict = Depends(prepared)):
         try:
             return binoutput_search(config, name)
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
+        except OSError as error:
+            raise HTTPException(409, str(error)) from error
+
+    @application.get('/api/binoutput/find')
+    def find_in_binoutput(query: str = Query(..., min_length=1, max_length=MAX_QUERY), case: bool = False,
+                          word: bool = False, regex: bool = False, config: dict = Depends(prepared)):
+        '''Find in Files: the lines of BinOutput JSON files matching `query`, capped in time and size.'''
+        try:
+            return file_search.search(binoutput_root(config), query, case=case, word=word, regex=regex)
+        except SearchBusy as error:
+            raise HTTPException(429, str(error), headers={'Retry-After': '2'}) from error
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
         except OSError as error:

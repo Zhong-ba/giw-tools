@@ -576,7 +576,10 @@ function FilePreview({ jobId, file, editable, shortcut, onDirty }: {
   const hits = useMemo(() => findMatches(text, needle), [text, needle])
   const activeHit = hits.length ? hits[Math.min(hitIndex, hits.length - 1)] : undefined
   const step = (direction: number) => { if (hits.length) setHitIndex((Math.min(hitIndex, hits.length - 1) + direction + hits.length) % hits.length) }
-  const openSearch = useCallback(() => { setSearching(true); requestAnimationFrame(() => searchInput.current?.select()) }, [])
+  const openSearch = useCallback((selection = '') => {
+    if (selection) { setQuery(selection); setHitIndex(0) }
+    setSearching(true); requestAnimationFrame(() => searchInput.current?.select())
+  }, [])
   useFindShortcut(shortcut && searchable, openSearch)
   const highlighted = useMemo(() => wikitext ? highlightWikitext(text) : isLua(path) ? highlightLua(text) : [text], [text, wikitext, path])
   useEffect(() => {
@@ -591,7 +594,7 @@ function FilePreview({ jobId, file, editable, shortcut, onDirty }: {
         </button>
       </> : <>
         {editable && wikitext && !loading && !error && <button className="icon-button" onClick={() => edit(text)} aria-label="Edit file" title="Edit"><Pencil size={16} /></button>}
-        {searchable && <button className="icon-button" onClick={openSearch} aria-label="Search file" title="Search (Ctrl+F)"><Search size={16} /></button>}
+        {searchable && <button className="icon-button" onClick={() => openSearch()} aria-label="Search file" title="Search (Ctrl+F)"><Search size={16} /></button>}
         {kind === 'text' && text && <button className="icon-button" onClick={() => { void copy() }} aria-label="Copy output" title="Copy">{copied ? <Check size={16} /> : <Copy size={16} />}</button>}
         {url && <a className="icon-button" href={url} download={path.split('/').pop()} aria-label="Download file" title="Download"><ArrowDownToLine size={17} /></a>}
       </>}
