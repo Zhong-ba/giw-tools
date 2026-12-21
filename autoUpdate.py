@@ -24,6 +24,8 @@ from dataSource import (
 
 EXIT_DEGRADED = 75
 STATUS_FILE = 'autoupdate-status.json'
+# The folders each role is prepared from; a commit that changes none of them brings no new data.
+DATA_PATHS = {'excel': ('ExcelBinOutput', 'TextMap'), 'binoutput': ('BinOutput',)}
 
 
 def remote_head(source, timeout=60):
@@ -43,6 +45,19 @@ def commit_title(profile, source, commit):
     result = subprocess.run(['git', '--git-dir', str(cache_path(profile, source) / 'repository.git'),
                              'log', '-1', '--format=%s', commit], capture_output=True, text=True, check=False)
     return result.stdout.strip().strip("'") if result.returncode == 0 else ''
+
+
+def same_data(repository, old, new, paths):
+    '''True when the two commits hold identical copies of every given folder (compared by Git tree hash).'''
+    for path in paths:
+        hashes = []
+        for commit in (old, new):
+            result = subprocess.run(['git', '--git-dir', str(repository), 'rev-parse', '--verify', '--quiet',
+                                     f'{commit}:{path}'], capture_output=True, text=True, check=False)
+            hashes.append(result.stdout.strip() if result.returncode == 0 else None)
+        if hashes[0] != hashes[1]:
+            return False
+    return True
 
 
 def plan(selected, ready, heads, readable_source):
@@ -108,6 +123,17 @@ def run(profile=None):
         for reason in reasons:
             report.warning(reason)
         status['notes'] = reasons
+
+        # Commits that only touch other files (READMEs, .gitattributes) would prepare a duplicate snapshot.
+        for role, source in selected.items():
+            if (ready is None or role in pins or ready[role]['source'] != source
+                    or heads[source] == ready[role]['commit']):
+                continue
+            repository, head = setupData.update_repository(profile, source)
+            if same_data(repository, ready[role]['commit'], head, DATA_PATHS[role]):
+                pins[role] = ready[role]['commit']
+                report.info(f'{SOURCES[source]["label"]} commit {head[:8]} does not change the {role} data; '
+                            'keeping the prepared snapshot.')
 
         wanted = {role: pins.get(role) or heads[source] for role, source in selected.items()}
         if ready and all(wanted[role] == ready[role]['commit'] and ready[role]['source'] == selected[role]

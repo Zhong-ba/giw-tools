@@ -2314,6 +2314,15 @@ class ToolTests(unittest.TestCase):
             self.assertEqual(autoUpdate.run(path), 0)
             self.assertEqual(status()['result'], 'unchanged')
 
+            # Commits that change no data folder prepare nothing.
+            self.write_json(dimbreath / 'README.json', {'note': 'housekeeping'})
+            commit_dimbreath('Add .gitattributes')
+            self.write_json(gura / 'readme.json', {})
+            commit_gura('Docs')
+            self.assertEqual(autoUpdate.run(path), 0)
+            self.assertEqual((status()['result'], ready()), ('unchanged', first))
+            self.assertEqual(len(list((data_root(path) / 'AnimeGameData' / 'datasets').iterdir())), 1)
+
             # GuraFoundation down: new Excel data still goes live, BinOutput stays.
             self.write_json(dimbreath / 'ExcelBinOutput' / 'AvatarExcelConfigData.json', [{'id': 2, 'nameTextMapHash': 101}])
             commit_dimbreath('CNRELWin7.4.0')

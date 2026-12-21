@@ -791,7 +791,9 @@ maintenance command after each update.
 `--all-revisions`). It first asks each source for its newest commit. A source that cannot be reached
 keeps the snapshot already prepared from it, so the other source still updates and the site keeps
 serving the last good data; new GuraFoundation BinOutput also waits while DimbreathBot is unreachable,
-because it is decoded against DimbreathBot's. It exits 0 (updated or nothing new), 75 (done, but a
+because it is decoded against DimbreathBot's. A new commit that changes none of the data folders
+(`ExcelBinOutput` and `TextMap`, or `BinOutput`), such as a README edit, keeps the prepared snapshot
+instead of preparing a duplicate. It exits 0 (updated or nothing new), 75 (done, but a
 source was unreachable) or 1 (failed), and writes `.data/autoupdate-status.json`. While a source is
 down, the dataset picker lists the last fetched revisions, or the ones prepared on the server.
 
