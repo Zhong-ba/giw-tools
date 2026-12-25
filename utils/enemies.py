@@ -160,6 +160,11 @@ curve_dict = {
 }
 
 
+def plain_number(value: Decimal) -> str:
+    """Decimal without an exponent or trailing zeros; str() would write 210 as 2.1E+2."""
+    return f'{value.normalize():f}'
+
+
 def parse_enemy_stats(in_dict: dict):
     hp_curve, atk_curve, _ = in_dict.get('PropGrowCurves')
     hp = Decimal(str(in_dict.get('HpBase')))
@@ -168,9 +173,9 @@ def parse_enemy_stats(in_dict: dict):
     hp_curve = curve_dict[hp_curve.get('GrowCurve')]
     atk_curve = curve_dict[atk_curve.get('GrowCurve')]
     
-    out = f'''|hp_ratio     = {hp / Decimal('13.584')}
+    out = f'''|hp_ratio     = {plain_number(hp / Decimal('13.584'))}
 |hp_type      = {hp_curve}
-|atk_ratio    = {atk / Decimal('12.56')}
+|atk_ratio    = {plain_number(atk / Decimal('12.56'))}
 |atk_type     = {atk_curve}'''
 
     # res section
@@ -190,9 +195,7 @@ def parse_enemy_stats(in_dict: dict):
         if value == 10:
             continue
         else:
-            if value == int(value):
-                value = int(value)
-            res_str = res_str + f'|{key} = {value}%\n'
+            res_str = res_str + f'|{key} = {plain_number(value)}%\n'
     
     if res_str:
         out = f'{res_str}\n{out}'
@@ -209,7 +212,7 @@ def parse_enemy_stats_2(in_dict: dict):
     hp_curve = curve_dict[hp_curve.get('GrowCurve')]
     
     out = f'''|-
-| {{{{Enemy|{name}|20}}}} || {hp} || Type {hp_curve} || {Decimal(str(hp)) / Decimal('13.584')}'''
+| {{{{Enemy|{name}|20}}}} || {hp} || Type {hp_curve} || {plain_number(Decimal(str(hp)) / Decimal('13.584'))}'''
 
     return out
 
@@ -223,7 +226,7 @@ def parse_enemy_stats_3(in_dict: dict):
     atk_curve = curve_dict[atk_curve.get('GrowCurve')]
     
     out = f'''|-
-| {{{{Enemy|{name}|20}}}} || {atk} || Type {atk_curve} || {Decimal(str(atk)) / Decimal('12.56')}'''
+| {{{{Enemy|{name}|20}}}} || {atk} || Type {atk_curve} || {plain_number(Decimal(str(atk)) / Decimal('12.56'))}'''
 
     return out
 
@@ -445,6 +448,168 @@ def old_monsters(rows=None):
     return monster_set(rows, describe_names)
 
 
+def read_excel(name):
+    with open(f'{CONFIG.EXCEL_PATH}/{name}ExcelConfigData.json', 'r', encoding = 'utf-8') as file:
+        return json.load(file)
+
+
+class ArchiveDescriptions:
+    """Archive descriptions, including the ones that change after a quest.
+
+    Each codex row pairs a list of quest IDs (0: no lock) with a list of text hashes for the descriptions that replace
+    the first one. Both keys are scrambled differently in every version, so they are found by what they hold."""
+
+    def __init__(self, codex):
+        self.rows = {row['Id']: row for row in codex}
+        self.keys = sorted({key for row in codex for key, value in row.items()
+                            if isinstance(value, list) and value and all(type(item) is int for item in value)})
+        self.quests = {}
+        self.quest_key = self.text_key = self.texts = None
+        if self.keys:
+            self.quests = {row['Id']: row for row in read_excel('MainQuest') if 'Id' in row}
+            self.quest_key = next((key for key in self.keys if self.is_quest_key(key)), None)
+
+    def is_quest_key(self, key):
+        values = [item for row in self.rows.values() for item in row.get(key) or []]
+        locks = [item for item in values if item]
+        return len(locks) < len(values) and bool(locks) and all(item // 100 in self.quests for item in locks)
+
+    def load_texts(self):
+        self.chapters = {row['Id']: row for row in read_excel('Chapter') if 'Id' in row}
+        with open(f'{os.path.dirname(CONFIG.EXCEL_PATH)}/TextMap/TextMapEN.json', 'r', encoding = 'utf-8') as file:
+            self.texts = json.load(file)
+        locked = [row for row in self.rows.values() if any(row.get(self.quest_key) or [])]
+        hits = {key: sum(str(item) in self.texts for row in locked for item in row.get(key) or [])
+                for key in self.keys if key != self.quest_key}
+        self.text_key = max(hits, key = hits.get, default = None)
+
+    def quest_name(self, step):
+        """Page to credit for a quest step such as 703722 (quest 7037): the act if that quest ends it, else the quest."""
+        quest_id = step // 100
+        quest = self.quests.get(quest_id, {})
+        chapter = self.chapters.get(quest.get('ChapterId'), {})
+        title, act = quest.get('TitleTextMapHash'), chapter.get('ChapterTitleTextMapHash')
+        # Only acts have a readable number ("Chapter VII: Act VIII"); other chapters just group world quests.
+        is_act = isinstance(act, str) and isinstance(chapter.get('ChapterNumTextMapHash'), str)
+        if is_act and (chapter.get('EndQuestId') or 0) // 100 == quest_id:
+            return act
+        return title if isinstance(title, str) else None
+
+    def later(self, row):
+        """(quest, description) for every description that a quest unlocks."""
+        steps = row.get(self.quest_key) or []
+        if not any(steps):
+            return []
+        if self.texts is None:
+            self.load_texts()
+        result = []
+        for step, text in zip(steps, row.get(self.text_key) or []):
+            if not step:
+                continue
+            quest, description = self.quest_name(step), self.texts.get(str(text))
+            if quest and description:
+                result.append((quest, description))
+            else:
+                report.warning(f'Archive description unlocked by quest step {step} could not be read '
+                               f'for {row.get("DescribeName")} ({row["Id"]}).')
+        return result
+
+    def wikitext(self, row):
+        first = row.get('DescTextMapHash')
+        later = self.later(row)
+        if not later:
+            return f'{{{{Description|{first}|[[Archive]]}}}}'
+        lines = [f'{{{{Description|{first}|[[Archive]], before {{{{Quest|{later[0][0]}}}}}}}}}']
+        lines += [f'{{{{Description|{text}|Archive, after {{{{Quest|{quest}}}}}}}}}' for quest, text in later]
+        return '\n'.join(lines)
+
+
+class EnemyTitles:
+    """The line shown with an enemy's name on its health bar, e.g. "Rolling Elemental" for slimes.
+
+    MonsterDescribe points at a title row and a list of special names; one holds the name and the other the title.
+    IsInverted on the title row means that the title row is the title."""
+
+    def __init__(self, describe):
+        self.describe = describe
+        self.titles = {row['TitleID']: row for row in read_excel('MonsterTitle') if 'TitleID' in row}
+        self.used = {row.get('TitleID') for row in describe.values()}
+        self.special = {}
+        self.random = {}
+        for row in read_excel('MonsterSpecialName'):
+            text = row.get('SpecialNameTextMapHash')
+            if isinstance(text, str):
+                names = self.special.setdefault(row.get('SpecialNameLabID'), [])
+                if text not in names:
+                    names.append(text)
+                    if row.get('IsInRandomList'):
+                        self.random.setdefault(row.get('SpecialNameLabID'), []).append(text)
+
+    def phase_title(self, title_id):
+        """The title that all unused rows after this one agree on; the game switches to those during the fight."""
+        found = set()
+        title_id += 1
+        while title_id in self.titles and title_id not in self.used:
+            row = self.titles[title_id]
+            if row.get('IsInverted') and isinstance(row.get('TitleNameTextMapHash'), str):
+                found.add(row['TitleNameTextMapHash'])
+            title_id += 1
+        return found.pop() if len(found) == 1 else None
+
+    def slots(self, title_id, lab_id):
+        """The texts of a title row and a special name list, the ones that serve as the title first."""
+        row = self.titles.get(title_id, {})
+        title = row.get('TitleNameTextMapHash')
+        title = [title] if isinstance(title, str) else []
+        special = self.special.get(lab_id, [])
+        if row.get('IsInverted'):
+            # Names that the game picks at random are listed after the title; a single one is just the enemy's name.
+            names = self.random.get(lab_id, [])
+            return [title + names if len(names) > 1 else title, special]
+        return [special, title]
+
+    def owners(self, title_id):
+        """Records using a title row that contain their own name, so that the row was made for them."""
+        return [row for row in self.describe.values() if row.get('TitleID') == title_id
+                and any(row.get('NameTextMapHash') in slot for slot in self.slots(title_id, row.get('SpecialNameLabID')))]
+
+    def family_title(self, describe):
+        """The only title among the other records of a boss, e.g. the pieces of a chess game."""
+        found = {}
+        for row in self.describe.values():
+            if row['Id'] // 100 == describe['Id'] // 100 and row in self.owners(row.get('TitleID')):
+                texts = [text for text in self.slots(row.get('TitleID'), row.get('SpecialNameLabID'))[0]
+                         if text != row.get('NameTextMapHash')]
+                if texts:
+                    found[';'.join(texts)] = texts
+        return next(iter(found.values())) if len(found) == 1 else []
+
+    def find(self, monster):
+        """Every title of the enemy (the game picks one at random), separated by semicolons as in the wiki's infobox."""
+        name = monster.get('DescribeName')
+        describe = self.describe.get(monster.get('DescribeId'), {})
+        title_id = describe.get('TitleID')
+        slots = self.slots(title_id, describe.get('SpecialNameLabID'))
+        names = {name}
+        if title_id in self.titles and not any(name in slot for slot in slots):
+            owners = self.owners(title_id)
+            names.update(row.get('NameTextMapHash') for row in owners)
+            # Variants share the title of their base enemy, but some records just reuse the row of an unrelated enemy.
+            if owners and not any(row['Id'] // 100 == describe['Id'] // 100 or str(row.get('NameTextMapHash')) in str(name)
+                                  for row in owners):
+                slots = [self.family_title(describe)]
+            elif not self.titles[title_id].get('IsInverted'):
+                # Some weekly bosses are described under another name and only get their own title in the fight.
+                phase = self.phase_title(title_id)
+                if phase:
+                    slots.insert(0, [phase])
+        for slot in slots:
+            texts = [text for text in slot if text not in names]
+            if texts:
+                return ';'.join(texts)
+        return ''
+
+
 def load_monsters():
     with open(f'{CONFIG.EXCEL_PATH}/MonsterExcelConfigData.json', 'r', encoding = 'utf-8') as file:
         monsterexcel = json.load(file)
@@ -462,8 +627,11 @@ def write_enemy_pages(args, gen_ol, rows, icons = True):
         describeexcel = {item['Id']: item for item in json.load(file)}
         
     with open(f'{CONFIG.EXCEL_PATH}/AnimalCodexExcelConfigData.json', 'r', encoding = 'utf-8') as file:
-        codexexcel = {item['Id']: item for item in json.load(file)}
+        archive = ArchiveDescriptions(json.load(file))
+        codexexcel = archive.rows
         
+    titles = EnemyTitles(describeexcel)
+
     for item in report.track(rows, 'Generating enemy pages'):
         mons_id = item.get('Id')
         name = item.get('DescribeName')
@@ -495,7 +663,7 @@ def write_enemy_pages(args, gen_ol, rows, icons = True):
             desc = f'''
 
 ==Descriptions==
-{{{{Description|{codex.get('DescTextMapHash')}|[[Archive]]}}}}'''
+{archive.wikitext(codex)}'''
 
             if codex.get('SubType') == 'CODEX_SUBTYPE_ABYSS':
                 family = 'The Abyss'
@@ -518,12 +686,17 @@ def write_enemy_pages(args, gen_ol, rows, icons = True):
         else:
             tier = ['Common Enemies', 'Common']
             
+        # Only bosses show their title on the wiki
+        title = titles.find(item)
+        if title and item.get('SecurityLevel') != 'BOSS':
+            title = f'<!--{title}-->'
+
         # OL
         ol = gen_ol(name)
         
         file_write_2 = f"""{pageinfo(name)}
 {{{{Enemy Infobox
-|title     = 
+|title     = {title}
 |dmgtype   = unknown
 |image     = Enemy {name.replace(':', '')}.png
 |type      = {tier[0]}

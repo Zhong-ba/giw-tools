@@ -1591,6 +1591,8 @@ class ToolTests(unittest.TestCase):
             {'Id': 10, 'NameTextMapHash': 'Old', 'Icon': 'Missing'}, {'Id': 30, 'NameTextMapHash': 'New', 'Icon': 'Missing'},
         ])
         self.write_json(self.excel / 'AnimalCodexExcelConfigData.json', [])
+        self.write_json(self.excel / 'MonsterTitleExcelConfigData.json', [])
+        self.write_json(self.excel / 'MonsterSpecialNameExcelConfigData.json', [])
         old = module.old_monsters([{'id': 1, 'describeId': 10}, {'id': 0}])
         self.assertEqual(old, ({1}, {'Old'}))
         with self.assertRaisesRegex(ValueError, 'no readable id'):
@@ -1634,6 +1636,84 @@ class ToolTests(unittest.TestCase):
         older_build, newer_build = ({1}, {'Old'}), ({1, 2, 3, 4, 6}, {'Old', 'New'})
         self.assertEqual([row['Id'] for row in added_monsters(rows, older_build, newer_build)], [2, 3, 4])
         self.assertEqual([row['Id'] for row in added_monsters(rows, older_build, newer_build, True)], [3])
+
+    def test_enemy_titles(self):
+        module = importlib.import_module('utils.enemies')
+        def title(id, text, inverted=False):
+            return {'TitleID': id, 'TitleNameTextMapHash': text, **({'IsInverted': True} if inverted else {})}
+        def special(lab, text, random=False):
+            return {'SpecialNameLabID': lab, 'SpecialNameTextMapHash': text, **({'IsInRandomList': True} if random else {})}
+        self.write_json(self.excel / 'MonsterTitleExcelConfigData.json', [
+            title(1, 'Slime'), title(2, 'Eleventh', True), title(3, 'Generator', True), title(4, 'Grader'),
+            title(5, 'Agent - Blades', True), title(253, 'Ronova'), title(254, 'Network', True), title(255, 'Network', True),
+            title(300, 'Warden'), title(301, 'Prime'), title(400, 'King'), title(401, 'One', True), title(402, 'Two', True),
+            title(500, 'King')])
+        self.write_json(self.excel / 'MonsterSpecialNameExcelConfigData.json', [
+            special(1, 'Rolling'), special(1, 'Rolling'), special(1, 'Bouncing'), special(2, 'Childe'), special(2, 'Trooper', True), special(3, 'Prototype'),
+            *(special(4, f'Ra-{number}') for number in range(4)), special(5, 'Igor', True), special(5, 'Leo', True), special(253, 'Arbiter'), special(300, 'Evolved'),
+            special(400, 'Lord'), special(1, 77), special(500, 'Not Chess')])
+        describe = {id: {'Id': id, 'TitleID': id, 'SpecialNameLabID': id} for id in (1, 2, 3, 4, 5, 253, 300, 400)}
+        describe[1]['NameTextMapHash'], describe[2]['NameTextMapHash'] = 'Slime', 'Childe'
+        # 11 is a variant of 1; 501 and 600 reuse the title row of an unrelated enemy, but 500 belongs to the same boss as 501
+        describe.update({11: {'Id': 11, 'TitleID': 1, 'SpecialNameLabID': 1}, 12: {'Id': 12, 'TitleID': 1, 'SpecialNameLabID': 9001},
+                         500: {'Id': 500, 'TitleID': 500, 'SpecialNameLabID': 500, 'NameTextMapHash': 'King'},
+                         501: {'Id': 501, 'TitleID': 2, 'SpecialNameLabID': 9001},
+                         600: {'Id': 600, 'TitleID': 2, 'SpecialNameLabID': 9001}})
+        titles = module.EnemyTitles(describe)
+        for id, name, expected in ((1, 'Slime', 'Rolling;Bouncing'), (2, 'Childe', 'Eleventh'), (3, 'Generator', 'Prototype'),
+                                   (4, 'Grader', 'Ra-0;Ra-1;Ra-2;Ra-3'), (5, 'Pyro Agent', 'Agent - Blades;Igor;Leo'), (253, 'Matrix', 'Network'),
+                                   (300, 'Guardian', 'Evolved'), (400, 'Other', 'Lord'),
+                                   (11, 'Big One', 'Rolling;Bouncing'), (12, 'Liam', ''),
+                                   (501, 'Chess', 'Not Chess'), (600, 'Tower', ''), (999, 'Unknown', '')):
+            self.assertEqual(titles.find({'DescribeId': id, 'DescribeName': name}), expected, name)
+
+        self.write_json(self.excel / 'MonsterDescribeExcelConfigData.json', list(describe.values()))
+        self.write_json(self.excel / 'AnimalCodexExcelConfigData.json', [])
+        rows = [{'Id': 9, 'DescribeId': 253, 'DescribeName': 'Matrix', 'SecurityLevel': 'BOSS'},
+                {'Id': 8, 'DescribeId': 1, 'DescribeName': 'Slime'}, {'Id': 7, 'DescribeId': 5, 'DescribeName': 'Agent', 'SecurityLevel': 'ELITE'}]
+        with patch.object(module, 'parse_enemy_stats', return_value=''), patch.object(module, 'parse_enemy_particles', return_value=''):
+            module.write_enemy_pages(types.SimpleNamespace(ver='7.3'), lambda name: name, rows, icons=False)
+        self.assertIn('|title     = Network\n', self.read_output('Enemies/Matrix.wikitext'))
+        self.assertIn('|title     = <!--Rolling;Bouncing-->\n', self.read_output('Enemies/Slime.wikitext'))
+        self.assertIn('|title     = <!--Agent - Blades;Igor;Leo-->\n', self.read_output('Enemies/Agent.wikitext'))
+
+    def test_quest_locked_archive_descriptions(self):
+        module = importlib.import_module('utils.enemies')
+        def row(id, quest, text, first='Short.'):
+            return {'Id': id, 'DescribeName': f'Enemy {id}', 'DescTextMapHash': first, 'SortOrder': id,
+                    'AAAAAAAAAAA': [id + 900], 'BBBBBBBBBBB': [quest], 'CCCCCCCCCCC': [text]}
+        codex = [row(1, 0, 11), row(2, 703722, 12), row(3, 703611, 13), row(4, 703722, 99), row(5, 7408519, 13)]
+        self.write_json(self.excel / 'MainQuestExcelConfigData.json', [
+            {'Id': 7037, 'ChapterId': 1707, 'TitleTextMapHash': 'Pale Star'},
+            {'Id': 7036, 'ChapterId': 1707, 'TitleTextMapHash': 'Fate'},
+            {'Id': 74085, 'ChapterId': 10147, 'Type': 'WQ', 'TitleTextMapHash': 'Depths'}])
+        self.write_json(self.excel / 'ChapterExcelConfigData.json', [
+            {'Id': 1707, 'ChapterTitleTextMapHash': 'The Act', 'ChapterNumTextMapHash': 'Act VIII', 'EndQuestId': 703723},
+            {'Id': 10147, 'ChapterTitleTextMapHash': 'Series', 'ChapterNumTextMapHash': 5, 'EndQuestId': 7408519}])
+        self.write_json(self.excel.parent / 'TextMap' / 'TextMapEN.json', {'12': 'Short.<br>Long.', '13': 'Other.'})
+        archive = module.ArchiveDescriptions(codex)
+        self.assertEqual(archive.wikitext(codex[0]), '{{Description|Short.|[[Archive]]}}')
+        self.assertEqual(archive.wikitext(codex[1]), '{{Description|Short.|[[Archive]], before {{Quest|The Act}}}}\n'
+                                                     '{{Description|Short.<br>Long.|Archive, after {{Quest|The Act}}}}')
+        self.assertIn('Archive, after {{Quest|Fate}}', archive.wikitext(codex[2]))
+        self.assertIn('Archive, after {{Quest|Depths}}', archive.wikitext(codex[4]))
+        with patch.object(module.report, 'warning') as warning:
+            self.assertEqual(archive.wikitext(codex[3]), '{{Description|Short.|[[Archive]]}}')
+        self.assertIn('703722', warning.call_args.args[0])
+
+    def test_enemy_stats_have_no_exponents(self):
+        module = importlib.import_module('utils.enemies')
+        monster = {'DescribeName': 'Matrix', 'HpBase': 2852.64, 'AttackBase': 125.6,
+                   'PropGrowCurves': [{'GrowCurve': 'GROW_CURVE_HP_2'}, {'GrowCurve': 'GROW_CURVE_ATTACK'}, {}]}
+        monster.update({f'{element}SubHurt': 0.1 for element in
+                        ('Fire', 'Grass', 'Water', 'Elec', 'Wind', 'Ice', 'Rock', 'Physical')})
+        monster.update(FireSubHurt=1, GrassSubHurt=0.125, WaterSubHurt=0, IceSubHurt=-0.2)
+        self.assertEqual(module.parse_enemy_stats(monster), (
+            '|pyro_res    = 100%\n|dendro_res  = 12.5%\n|hydro_res   = 0%\n|cryo_res    = -20%\n\n'
+            '|hp_ratio     = 210\n|hp_type      = 2\n|atk_ratio    = 10\n|atk_type     = 1'))
+        self.assertTrue(module.parse_enemy_stats_2(monster).endswith('|| 2852.64 || Type 2 || 210'))
+        self.assertTrue(module.parse_enemy_stats_3(monster).endswith('|| 125.6 || Type 1 || 10'))
+
     def test_enemy_config_by_readable_name_and_string_hash(self):
         module = importlib.import_module('utils.enemies')
         self.write_json(self.work / 'BinOutput' / 'Monster' / 'Aahigaru_Male_01.json', {
