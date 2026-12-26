@@ -185,6 +185,9 @@ class Wiki:
             raise WikiError(f"{error.get('info', 'Unknown error')} ({error.get('code', 'error')})")
         upload = result.get('upload', {})
         if upload.get('result') != 'Success':
+            # Another file has this name with a different extension, as the GIF and MP4 of a preview do.
+            if not overwrite and set(upload.get('warnings') or {}) == {'exists-normalized'}:
+                return self.upload(filename, data, text, summary, watch, overwrite=True)
             warnings = ', '.join(f'{key}: {value}' if value not in ('', True) else key for key, value in (upload.get('warnings') or {}).items())
             raise WikiError(f'The upload was not saved ({warnings or upload.get("result", "unknown result")}).')
 

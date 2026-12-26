@@ -685,7 +685,9 @@ python setupGifski.py
   re-uploading an existing file adds a new version and leaves its page as is.
   Skip Existing Pages skips existing files and Skip Unchanged Pages skips files
   whose SHA-1 matches the live version. Uploading needs the "Upload new files"
-  and "Upload, replace, and move files" bot password grants.
+  and "Upload, replace, and move files" bot password grants. The wiki's warning about
+  a file of the same name with another extension (a preview's GIF and MP4) is ignored;
+  any other upload warning fails that file.
 - On the Bot page, edit titles inline or click a row to edit its title and text.
   **Post Queue** posts every pending/failed item that has a title, or you can post
   selected rows. Posted items stay in the queue marked Posted (**Clear Posted**

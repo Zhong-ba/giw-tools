@@ -572,11 +572,11 @@ class WebTests(unittest.TestCase):
 
         output = self.root / 'media-job'
         output.mkdir()
-        for name, data in (('New.png', b'new'), ('Same.png', b'same'), ('Changed.png', b'changed')):
+        for name, data in (('New.png', b'new'), ('Same.png', b'same'), ('Changed.png', b'changed'), ('Pair.mp4', b'pair'), ('Twin.mp4', b'twin')):
             (output / name).write_bytes(data)
         write_file_pages(output, {'New.png': '==Summary==\n{{File}}'})
         self.assertEqual([(artifact.path, artifact.file_page) for artifact in JobManager._artifacts(output)],
-                         [('Changed.png', None), ('New.png', '==Summary==\n{{File}}'), ('Same.png', None)])
+                         [('Changed.png', None), ('New.png', '==Summary==\n{{File}}'), ('Pair.mp4', None), ('Same.png', None), ('Twin.mp4', None)])
 
         live = {'File:Same.png': hashlib.sha1(b'same').hexdigest(), 'File:Changed.png': hashlib.sha1(b'old').hexdigest()}
         uploads = []
@@ -586,6 +586,9 @@ class WebTests(unittest.TestCase):
                 message = BytesParser().parsebytes(b'Content-Type: ' + request.headers['content-type'].encode() + b'\r\n\r\n' + request.read())
                 fields = {part.get_param('name', header='content-disposition'): part.get_payload(decode=True) for part in message.get_payload()}
                 uploads.append(fields)
+                warnings = {b'Pair.mp4': {'exists-normalized': 'Pair.gif'}, b'Twin.mp4': {'exists-normalized': 'Twin.gif', 'duplicate': ['Other.mp4']}}.get(fields['filename'])
+                if warnings and 'ignorewarnings' not in fields:
+                    return httpx.Response(200, json={'upload': {'result': 'Warning', 'warnings': warnings}})
                 return httpx.Response(200, json={'upload': {'result': 'Success'}})
             params = {**dict(request.url.params), **{k: v[0] for k, v in parse_qs(request.content.decode()).items()}}
             if params.get('meta') == 'siteinfo':
@@ -601,7 +604,7 @@ class WebTests(unittest.TestCase):
             return httpx.Response(400)
 
         manager = bot.BotManager(self.root / 'media-bot')
-        self.assertEqual(manager.add('Job', 'j', [(name, output / name) for name in ('New.png', 'Same.png', 'Changed.png')]), (3, 0))
+        self.assertEqual(manager.add('Job', 'j', [(name, output / name) for name in ('New.png', 'Same.png', 'Changed.png', 'Pair.mp4', 'Twin.mp4')]), (5, 0))
         items = {item.path: item for item in manager.items}
         self.assertEqual((items['New.png'].kind, items['New.png'].title, items['New.png'].content), ('file', 'File:New.png', '==Summary==\n{{File}}'))
         self.assertEqual(items['Same.png'].content, '')
@@ -616,8 +619,12 @@ class WebTests(unittest.TestCase):
         self.assertEqual(status['New.png'], ('posted', None))
         self.assertEqual(status['Same.png'], ('skipped', 'The live file is identical.'))
         self.assertEqual(status['Changed.png'][0], 'posted')
+        # A GIF with the same name is fine; any other warning still stops the upload.
+        self.assertEqual(status['Pair.mp4'], ('posted', None))
+        self.assertEqual(status['Twin.mp4'][0], 'failed')
+        self.assertIn('duplicate', status['Twin.mp4'][1])
         self.assertEqual([(upload['filename'], upload['file'], upload.get('ignorewarnings')) for upload in uploads],
-                         [(b'New.png', b'new', None), (b'Changed.png', b'changed', b'1')])
+                         [(b'New.png', b'new', None), (b'Changed.png', b'changed', b'1'), (b'Pair.mp4', b'pair', None), (b'Pair.mp4', b'pair', b'1'), (b'Twin.mp4', b'twin', None)])
         self.assertEqual(uploads[0]['text'].decode(), '==Summary==\n{{File}}')
         manager.remove([item.id for item in manager.items])
         self.assertEqual(list((self.root / 'media-bot' / 'media').iterdir()), [])
