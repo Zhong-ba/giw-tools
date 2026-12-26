@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+from typing import Literal
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -17,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, JsonValue, ValidationError
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from dataSource import (
@@ -33,6 +35,7 @@ from webui.references import (
     ability_files, ability_location, binoutput_path, binoutput_root, binoutput_search, binoutput_tree, character_references, enemy_references, gadget_references, gadget_rows, read_reference,
 )
 from webui.tools import TOOLS, LanguageInputs
+from webui.uploads import UploadError
 from webui.languages import language_results
 
 
@@ -761,6 +764,65 @@ def create_app(config: Path | None = None, jobs_root: Path | None = None,
         except (OSError, ValueError) as error:
             raise HTTPException(502, f'Could not reach the wiki: {error}') from error
 
+    # Preview categories per character and enemy, so typing and reopening the form does not query the wiki again.
+    preview_cache: dict[tuple, tuple[float, dict]] = {}
+
+    @application.get('/api/previews')
+    def preview_categories(type: Literal['character', 'enemy'], exact: bool = False,
+                           name: str = Query(min_length=1, max_length=120, pattern=r'^[^#<>\[\]|{}\x00-\x1f]+$')):
+        '''How the wiki categorizes the existing preview GIFs and MP4s of a character or enemy.'''
+        from utils.wikiPreviews import preview_conventions
+
+        key = type, ' '.join(name.split()), exact
+        cached = preview_cache.get(key)
+        if cached is None or time.monotonic() - cached[0] > 600:
+            try:
+                cached = (time.monotonic(), preview_conventions(*key))
+            except (OSError, ValueError, KeyError) as error:
+                raise HTTPException(502, f'Could not check the wiki: {error}') from error
+            if len(preview_cache) >= 500:
+                preview_cache.clear()
+            preview_cache[key] = cached
+        return cached[1]
+
+    @application.get('/api/character-talents')
+    def talents(config: dict = Depends(prepared)):
+        '''Every character's talent and constellation names, which preview files are named after.'''
+        from utils.wikiPreviews import character_talents
+
+        try:
+            return character_talents(Path(config['RepoPath']) / 'MappedExcelBinOutput_EN')
+        except (OSError, ValueError, KeyError) as error:
+            raise HTTPException(409, str(error)) from error
+
+    @application.post('/api/uploads', status_code=201)
+    async def upload(request: Request):
+        '''Receives one MP4 as the raw request body and checks it, for a Preview GIF Export job to take.'''
+        from utils.previewGif import encoders, probe
+
+        owner, store = client(request), manager(request).uploads
+        length = request.headers.get('content-length', '')
+        try:
+            tools = await run_in_threadpool(encoders)
+            upload_id = await store.receive(owner, request.stream(), int(length) if length.isdigit() else None)
+        except UploadError as error:
+            raise HTTPException(error.status, str(error)) from error
+        except FileNotFoundError as error:
+            raise HTTPException(503, str(error)) from error
+        try:
+            clip = await run_in_threadpool(probe, store.path(owner, upload_id), tools)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            store.delete(owner, upload_id)
+            raise HTTPException(422, str(error)) from error
+        return {'id': upload_id, 'width': clip.width, 'height': clip.height, 'fps': clip.fps, 'duration': clip.duration}
+
+    @application.delete('/api/uploads/{upload_id}', status_code=204)
+    def delete_upload(upload_id: str, request: Request):
+        try:
+            manager(request).uploads.delete(client(request), upload_id)
+        except KeyError:
+            pass  # expired, or taken by a job: the form also cleans up after submitting
+
     @application.get('/api/jobs', response_model=list[Job])
     def jobs(request: Request):
         return manager(request).list_jobs(client(request))
@@ -852,8 +914,8 @@ def create_app(config: Path | None = None, jobs_root: Path | None = None,
     @application.get('/api/jobs/{job_id}/files/{name:path}')
     def download(job_id: str, name: str, request: Request, inline: bool = False):
         path = output_path(request, job_id, name)
-        image = path.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp')
-        return FileResponse(path, filename=path.name, content_disposition_type='inline' if inline and image else 'attachment')
+        shown = path.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp4')
+        return FileResponse(path, filename=path.name, content_disposition_type='inline' if inline and shown else 'attachment')
 
     @application.get('/api/jobs/{job_id}/archive')
     def archive(job_id: str, request: Request):

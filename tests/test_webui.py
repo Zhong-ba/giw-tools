@@ -143,10 +143,10 @@ class WebTests(unittest.TestCase):
 
     def test_schema_validation_and_browser_request_boundaries(self):
         tools = self.client.get('/api/tools').json()
-        self.assertEqual({tool['id'] for tool in tools}, {'redirects', 'character-kit', 'other-languages',
+        self.assertEqual({tool['id'] for tool in tools}, {'redirects', 'character-kit', 'other-languages', 'enemy-ai', 'preview-gif',
                                                          'binoutput-viewer', 'attribute-scaling', 'character-data', 'enemy', 'bounties', 'fishing-point', 'fish-weights',
                                                          'manual-cooking', 'spiral-abyss', 'stygian-onslaught', 'imaginarium-theater'})
-        self.assertEqual([tool['id'] for tool in tools[-3:]], ['other-languages', 'binoutput-viewer', 'redirects'])
+        self.assertEqual([tool['id'] for tool in tools[-3:]], ['binoutput-viewer', 'preview-gif', 'redirects'])
         self.assertEqual(next(tool['category'] for tool in tools if tool['id'] == 'other-languages'), 'Utilities')
         self.assertIn('particle-audit', TOOLS)
         self.assertIn('properties', tools[0]['schema'])
@@ -621,6 +621,81 @@ class WebTests(unittest.TestCase):
         self.assertEqual(uploads[0]['text'].decode(), '==Summary==\n{{File}}')
         manager.remove([item.id for item in manager.items])
         self.assertEqual(list((self.root / 'media-bot' / 'media').iterdir()), [])
+
+    def test_preview_gif_job(self):
+        from test_tools import PreviewGifTests, preview_encoders
+        from webui import bot, uploads
+
+        if not preview_encoders():
+            self.skipTest('ffmpeg with VMAF and gifski are not installed.')
+        video = PreviewGifTests.video(self.root, 'clip.mp4', 'testsrc2=s=320x180:r=10:d=1').read_bytes()
+        sent = [self.client.post('/api/uploads', content=video).json() for _ in range(3)]
+        self.assertEqual((sent[0]['width'], sent[0]['height'], sent[0]['duration']), (320, 180, 1.0))
+        refused = self.client.post('/api/uploads', content=b'not a video')
+        self.assertEqual(refused.status_code, 422)
+        self.assertEqual(self.client.post('/api/uploads', content=b'').status_code, 422)
+        with patch.object(uploads.UploadStore, 'MAX_FILE', 1000):
+            self.assertEqual(self.client.post('/api/uploads', content=video).status_code, 413)
+        store = self.jobs / '.uploads'
+        self.assertEqual(len(list(store.iterdir())), 3)
+        # Damaged after its check, so only this file fails in the job.
+        (store / f"local.{sent[1]['id']}").write_bytes(b'broken')
+
+        def body(*clips):
+            return {'tool_id': 'preview-gif', 'parameters': {'type': 'character', 'name': 'Tester', 'category_pages': [
+                'Tester Talent Preview GIFs', 'Someone Else Talent Previews'], 'clips': [
+                {'upload': upload, 'name': name, 'kind': kind} for upload, name, kind in clips]}}
+        first = (sent[0]['id'], 'Slam_v1.2  Preview', 'preview')
+        for clips in ([first, (sent[1]['id'], 'slam_V1.2  preview', 'preview')], [(sent[0]['id'], '../Slam', 'preview')], [first, (sent[0]['id'], 'Other', 'preview')], []):
+            self.assertEqual(self.client.post('/api/jobs', json=body(*clips)).status_code, 422)
+        self.assertEqual(self.client.post('/api/jobs', json=body(first, ('0' * 32, 'Gone', 'preview'))).status_code, 409)
+        self.assertEqual(len(list(store.iterdir())), 3)
+
+        job = self.client.post('/api/jobs', json=body(first, (sent[1]['id'], 'Broken Preview', 'preview'), (sent[2]['id'], 'Idle Tester 1', 'idle'))).json()
+        deadline = time.monotonic() + 60
+        while (job := self.client.get(f"/api/jobs/{job['id']}").json())['status'] not in ('succeeded', 'failed'):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.1)
+        log = self.client.get(f"/api/jobs/{job['id']}/logs").text
+        self.assertEqual(job['status'], 'succeeded', log)
+        self.assertIn('Broken Preview: ', log)
+        files = {file['path']: file for file in job['files']}
+        self.assertEqual({name: file['kind'] for name, file in files.items()}, {
+            'Category Tester Talent Preview GIFs.wikitext': 'text', 'Idle Tester 1.gif': 'image', 'Idle Tester 1.mp4': 'video',
+            'Slam_v1.2  Preview.gif': 'image', 'Slam_v1.2  Preview.mp4': 'video'})
+        self.assertIn('|categories = Tester Talent Preview Videos;Tester Talent Previews;Talent Preview Videos;Talent Previews\n|characters = Tester\n', files['Slam_v1.2  Preview.mp4']['file_page'])
+        self.assertIn('|categories = Character Idle GIFs;Tester Idle GIFs\n', files['Idle Tester 1.gif']['file_page'])
+        self.assertEqual((list(store.iterdir()), (self.jobs / job['id'] / 'input').exists()), ([], False))
+        download = self.client.get(f"/api/jobs/{job['id']}/files/Slam_v1.2  Preview.mp4")
+        self.assertEqual((download.content, download.headers['content-type']), (video, 'video/mp4'))
+
+        with patch.object(bot, 'MAX_UPLOAD', len(video) - 1):
+            self.assertEqual(self.client.post('/api/bot/queue', json={'job_id': job['id'], 'paths': list(files)}).status_code, 201)
+        items = {item['title']: item for item in self.client.get('/api/bot').json()['items']}
+        self.assertEqual(len(items), 5, items.keys())
+        self.assertTrue({'Category:Tester Talent Preview GIFs', 'File:Idle Tester 1.gif', 'File:Idle Tester 1.mp4'} <= set(items), items.keys())
+        self.assertEqual(items['File:Idle Tester 1.mp4']['status'], 'skipped')
+        self.assertEqual(self.client.get(f"/api/bot/queue/{items['Category:Tester Talent Preview GIFs']['id']}").json()['content'].strip(), '{{Category Character Media}}')
+
+    def test_uploads_are_bounded_and_private(self):
+        import os
+        from webui.uploads import UploadError, UploadStore
+
+        store = UploadStore(self.root / 'uploads')
+        store.root.mkdir()
+        old, mine = 'a' * 32, 'b' * 32
+        for upload in (old, mine):
+            (store.root / f'me.{upload}').write_bytes(b'12345')
+        os.utime(store.root / f'me.{old}', (0, 0))
+        self.assertRaises(KeyError, store.path, 'other', mine)
+        self.assertRaises(KeyError, store.path, 'me', '../me')
+        with patch.object(UploadStore, 'MAX_OWNER', 10), patch.object(UploadStore, 'KEEP_FREE', 0):
+            self.assertRaises(UploadError, store._reserve, 'me', 6)
+            store._reserve('me', 5)
+        self.assertEqual([path.name for path in store.root.iterdir()], [f'me.{mine}'])
+        with patch.object(UploadStore, 'KEEP_FREE', 10 ** 18), self.assertRaises(UploadError) as full:
+            store._reserve('other', 1)
+        self.assertEqual(full.exception.status, 503)
 
     def test_hosted_mode_isolates_browsers(self):
         import httpx

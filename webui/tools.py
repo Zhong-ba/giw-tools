@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import re
 import runpy
+import subprocess
 import sys
 from typing import Annotated, Callable, Literal
 
@@ -146,6 +147,58 @@ class CookingInputs(Inputs):
     images: Literal['none', 'missing', 'all'] = Field(
         default='none', title='Dial images',
         description='Also draw the dial images: none, only those missing from the English wiki, or every combination in use.')
+
+
+class PreviewClip(Inputs):
+    upload: str = Field(pattern=r'^[0-9a-f]{32}$', title='Uploaded MP4')
+    name: str = Field(min_length=1, max_length=200, title='File name on the wiki, without extension')
+    kind: Literal['preview', 'idle'] = 'preview'
+
+    @field_validator('name')
+    @classmethod
+    def usable_name(cls, value: str) -> str:
+        # Files keep the name they were uploaded with, so a name that cannot be used is refused, not changed.
+        if not value.strip(' ._') or re.search(r'[#<>\[\]|{}:/\\?*"\x00-\x1f]', value):
+            raise ValueError('File names cannot be empty or contain # < > [ ] | { } : / \\ ? * or quotes.')
+        return value
+
+
+class PreviewGifInputs(Inputs):
+    type: Literal['character', 'enemy'] = 'enemy'
+    name: str = Field(min_length=1, max_length=120, title='Character or enemy')
+    subject: str = Field(default='', max_length=120, title='Category subject',
+                         description='The <subject> of its preview categories; the name when empty.')
+    category_pages: list[Annotated[str, StringConstraints(max_length=200)]] = Field(
+        default_factory=list, max_length=10, title='Category pages to create',
+        description='Preview categories of the character or enemy that the wiki does not have yet.')
+    clips: list[PreviewClip] = Field(min_length=1, max_length=20, title='Clips')
+
+    @field_validator('name', 'subject')
+    @classmethod
+    def usable_title(cls, value: str) -> str:
+        value = re.sub(r'\s+', ' ', value).strip()
+        if re.search(r'[#<>\[\]|{}\x00-\x1f]', value):
+            raise ValueError('Character, enemy and category names cannot contain # < > [ ] | { }.')
+        return value
+
+    @field_validator('name')
+    @classmethod
+    def named_subject(cls, value: str) -> str:
+        if not value:
+            raise ValueError('Choose the character or enemy these previews are for.')
+        return value
+
+    @field_validator('clips')
+    @classmethod
+    def distinct_clips(cls, value: list[PreviewClip]) -> list[PreviewClip]:
+        # The first letter of a wiki title is case-insensitive, and Windows folders ignore case entirely.
+        names = [clip.name.casefold() for clip in value]
+        repeated = next((clip.name for clip in value if names.count(clip.name.casefold()) > 1), None)
+        if repeated:
+            raise ValueError(f'Two files are named "{repeated}". Rename one and add it again.')
+        if len({clip.upload for clip in value}) < len(value):
+            raise ValueError('The same upload was added twice.')
+        return value
 
 
 StartDate = Annotated[str, StringConstraints(pattern=r'^\d{4}-\d{2}-\d{2}$')]
@@ -375,6 +428,55 @@ def imaginarium_theater(output: Path, parameters: dict[str, JsonValue]) -> None:
         write_theater_page(start, inputs.version.strip(), str(output))
 
 
+def preview_gif(output: Path, parameters: dict[str, JsonValue]) -> None:
+    inputs = PreviewGifInputs.model_validate(parameters)
+    from utils.wikiPreviews import CATEGORY_PAGES, file_page, own_categories
+    from utils.files import write_file_pages
+    from utils.pageinfo import pageinfo
+    from utils.previewGif import WIKI_UPLOAD_BYTES, Encoder, encoders, probe
+
+    tools = encoders()
+    subject = inputs.subject or inputs.name
+    failed, done = [], []
+    for number, clip in enumerate(inputs.clips, 1):
+        source = output.parent / 'input' / clip.upload
+        stage = f'File {number} of {len(inputs.clips)}: {clip.name}'
+        report.stage(stage, len(inputs.clips))
+        report.advance(number - 1)
+        gif, video = output / f'{clip.name}.gif', output / f'{clip.name}.mp4'
+        try:
+            details = probe(source, tools)
+            result = Encoder(details, output.parent, tools, lambda text: report.advance(number - 1, text)).convert(gif)
+            pages = {path.name: file_page(inputs.type, subject, clip.kind, path.suffix) for path in (gif, video)}
+            write_file_pages(output, pages)
+            source.replace(video)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            # One bad clip must not lose the others.
+            for path in (gif, video, source):
+                path.unlink(missing_ok=True)
+            failed.append(clip.name)
+            report.warning(f'{clip.name}: {error}')
+            continue
+        done.append(clip)
+        report.info(f'{gif.name}: {result.width}x{result.height}, {result.fps:g} fps, {result.frames} frames, '
+                    f'{result.size / 1e6:.2f} MB, {result.encoder} at quality {result.quality} '
+                    f'(from {details.width}x{details.height}, {details.fps:.4g} fps, {details.duration:.1f} s).')
+        if video.stat().st_size > WIKI_UPLOAD_BYTES:
+            report.warning(f'{video.name} is {video.stat().st_size / 1048576:.1f} MB, over the 10 MB the wiki accepts. '
+                           'Its GIF is fine, but the MP4 must be compressed before it can be uploaded.')
+    if not done:
+        raise RuntimeError(f'None of the {len(failed)} files could be converted. Open the log for the reasons.'
+                           if len(failed) > 1 else 'The file could not be converted. Open the log for the reason.')
+    # Only categories these files are in, whatever was asked for.
+    used = [name for kind in {clip.kind for clip in done} for name in own_categories(inputs.type, subject, kind)]
+    for name in dict.fromkeys(inputs.category_pages):
+        if name in used:
+            (output / f'{UNSAFE_FILENAME.sub("", f"Category {name}")}.wikitext').write_text(
+                pageinfo(f'Category:{name}') + CATEGORY_PAGES[inputs.type] + '\n', encoding='utf-8')
+    if failed:
+        report.warning(f'{len(failed)} of {len(inputs.clips)} files could not be converted: {", ".join(failed)}.')
+
+
 @dataclass(frozen=True)
 class Tool:
     id: str
@@ -385,6 +487,10 @@ class Tool:
     execute: Callable[[Path, dict[str, JsonValue]], None] | None
     requires_dataset: bool = True
     hidden: bool = False
+    # Runs in the separate lane for long video encodes.
+    media: bool = False
+    # The upload IDs in the tool's parameters, moved to the job's input folder.
+    uploads: Callable[[dict[str, JsonValue]], list[str]] | None = None
 
 
 TOOLS = {
@@ -435,6 +541,10 @@ TOOLS = {
         Tool('binoutput-viewer', 'BinOutput Viewer', 'Utilities',
              'Browse BinOutput JSON files, or find files relevant to a character, enemy, or gadget.',
              Inputs, None),
+        Tool('preview-gif', 'Preview GIF Export', 'Utilities',
+             'Convert character and enemy preview MP4s to the best looking GIFs under 10 MB, with their wiki file pages.',
+             PreviewGifInputs, preview_gif, requires_dataset=False, media=True,
+             uploads=lambda parameters: [clip['upload'] for clip in parameters['clips']]),
         Tool('redirects', 'Redirect Builder', 'Utilities',
              'Create a batch of wiki redirect pages from simple source and target pairs.',
              RedirectInputs, redirects, requires_dataset=False),

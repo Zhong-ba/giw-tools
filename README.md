@@ -245,7 +245,7 @@ The existing `GENSHIN_TOOLS_CONFIG` environment variable selects the profile.
   (about 3.5 GB). They reload automatically when a new dataset revision is active.
   Dataset setup runs in its own process and releases the loaded TextMaps first.
 - One worker runs jobs sequentially to bound memory use and avoid overlapping
-  dataset updates. The queue accepts at most ten pending/running jobs.
+  dataset updates (Preview GIF Export has a second one). The queue accepts at most ten pending/running jobs.
 - Job history and outputs survive restarts. Interrupted jobs are marked failed;
   they are not silently retried. Shutdown waits for queued/running jobs to finish.
   Logs use elapsed timestamps and INFO/WARNING/ERROR levels, with stage messages
@@ -638,6 +638,37 @@ The existing `GENSHIN_TOOLS_CONFIG` environment variable selects the profile.
   minutes, to keep it in the operating system's file cache (cheap while it stays
   cached). `PAINMELO_WARM_INTERVAL` sets the interval in seconds: `0` warms only
   at startup, a negative value turns warming off.
+### Preview GIF Export
+Converts MP4 previews of character talents and enemy attacks into GIFs for the wiki, and gives both files their page
+text and categories.
+
+It needs ffmpeg with VMAF, and gifski. The Docker image has both. On Windows, install them once:
+```powershell
+winget install Gyan.FFmpeg
+```
+```powershell
+python setupGifski.py
+```
+`setupGifski.py` puts a checksum-verified gifski in `.data/bin`. `PAINMELO_FFMPEG`, `PAINMELO_FFPROBE` and
+`PAINMELO_GIFSKI` point to other copies. When something is missing, adding a file says what to install.
+
+- **Limits:** GIFs stay under 10,000,000 bytes, 720px wide and 12.5 fps, and are never larger or faster than the
+  source. Up to 20 MP4s per job, each up to 95 MB (Cloudflare refuses more than 100 MB) and 2 minutes long.
+- **Quality:** a clip that fits at full width and near full quality is encoded by gifski, which has the best colour.
+  Below that gifski adds grain, so busier and longer clips instead keep pixels as they were until the video really
+  changes, with one palette and no dithering (`utils/heldGif.py`). Their width is chosen by comparing excerpts with the
+  source using VMAF. Clips that would end up narrower than 480px use 10 fps (or 8.3) to stay wider.
+- **Names:** files keep the name they were uploaded with. Characters (by talent or constellation name) and enemies are
+  recognized from it, and can be changed.
+- **Categories** follow the wiki's existing previews (`utils/wikiPreviews.py`). Characters use
+  `<name> Talent Preview GIFs` / `Videos` and `<name> Talent Previews`, or `<name> Idle GIFs` / `Videos` for idles.
+  Enemies use `<name> Attack Preview GIFs` / `Videos`, where the name can differ from the enemy's (Childe's are in
+  `Enter the Golden House Attack Preview GIFs`), or `Enemy Idle GIFs` / `Videos`. Missing categories can be generated
+  as pages to post along with the files.
+- **MP4s over 10 MB** still convert, but the wiki refuses files over 10,485,760 bytes, so the queue marks them skipped.
+- Video jobs run one at a time in their own lane, so other tools do not wait for them. Uploads no job takes are
+  deleted after two hours, and a job's uploads are deleted when it ends.
+
 ### Bot page (posting to the wiki)
 - In a job's output window, tick `.wikitext`/`.lua` files and click **Add**, or
   click **All**, to add them to the bot queue. The target page comes from the

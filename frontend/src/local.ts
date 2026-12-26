@@ -253,7 +253,9 @@ export async function jobFile(id: string, path: string): Promise<Blob> {
 const PAGE_INFO = /^\ufeff?(?:--\[=\[)?<%--\s*\[PAGE_INFO\]([\s\S]*?)\[END_PAGE_INFO\]\s*--%>(?:--\]=\])?[ \t]*(?:\n\n?|$)/
 const INVALID_TITLE = /[#<>[\]|{}]/
 const POSTABLE = ['.wikitext', '.lua']
-const MEDIA = ['.png', '.jpg', '.jpeg', '.webp', '.gif']
+const MEDIA = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp4']
+// Fandom's upload limit, as in webui/bot.py.
+const MAX_UPLOAD = 10485760
 const PASSWORD_KEY = 'painmelo.botPassword'
 const defaults: BotSettings = {
   wiki: 'https://genshin-impact.fandom.com', username: '', remember: false, summary: '//Batch Posted',
@@ -364,6 +366,7 @@ async function enqueue(store: Disk, state: Bot, jobId: string, paths: string[]) 
     if (MEDIA.includes(suffix(file.path))) {
       // Keep a copy so the upload survives deleting the job.
       queued = { ...base, kind: 'file', title: attempt(() => fileTitle(file.path.split('/').pop())), content: file.file_page ?? '', size: blob.size }
+      if (blob.size > MAX_UPLOAD) { queued.status = 'skipped'; queued.message = 'Larger than the 10 MB (10,485,760 bytes) the wiki accepts. Compress it, then add it again.' }
       await store.write(mediaPath(queued), blob)
     } else {
       const [fields, content] = parsePage(await blob.text())

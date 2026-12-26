@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field, JsonValue, model_validator
 
 from dataSource import ROOT, load_config
 from webui.tools import TOOLS
+from webui.uploads import UploadStore
 from webui.worker import serve
 from toolLog import format_message, write_progress
 
@@ -28,7 +29,7 @@ def now() -> str:
 class Artifact(BaseModel):
     path: str
     size: int
-    kind: Literal['text', 'image', 'file']
+    kind: Literal['text', 'image', 'video', 'file']
     # The File page text designated for a media file (see utils.files.write_file_pages).
     file_page: str | None = None
 
@@ -126,12 +127,18 @@ class JobManager:
         self.per_client = per_client
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='wiki-job')
         self.worker = ResidentWorker()
+        # Video encoding takes minutes but needs no game data, so it has its own lane instead of holding up other tools.
+        self.media_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='wiki-media')
+        self.media_worker = ResidentWorker()
         self._load(root)
 
     def _load(self, root: Path) -> None:
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.jobs, self.owners = {}, {}
+        self.uploads = UploadStore(self.root / '.uploads')
+        for leftover in self.root.glob('*/input'):
+            shutil.rmtree(leftover, ignore_errors=True)
         for leftover in self.root.glob('.deleting-*'):
             shutil.rmtree(leftover, ignore_errors=True)
         for path in self.root.glob('*/job.json'):
@@ -221,6 +228,12 @@ class JobManager:
             directory = self.root / job.id
             output = directory / 'output'
             output.mkdir(parents=True)
+            if tool and tool.uploads:
+                try:
+                    self.uploads.move(client, tool.uploads(validated), directory / 'input')
+                except (OSError, ValueError):
+                    shutil.rmtree(directory, ignore_errors=True)
+                    raise
             request = {'tool_id': tool_id, 'parameters': validated, 'config_path': str(self.config), 'client': client}
             (directory / 'request.json').write_text(json.dumps(request), encoding='utf-8')
             if tool:
@@ -232,7 +245,7 @@ class JobManager:
             self._save(job)
             self.jobs[job.id] = job
             self.owners[job.id] = client
-            self.executor.submit(self._run, job.id)
+            (self.media_executor if tool and tool.media else self.executor).submit(self._run, job.id)
             return job.model_copy(deep=True)
 
     def _run(self, job_id: str) -> None:
@@ -256,7 +269,11 @@ class JobManager:
                     )
                 error = f'The tool exited with code {result.returncode}. Open the log for details.' if result.returncode else None
             else:
-                error = self.worker.run(directory)
+                media = TOOLS[job.tool_id].media
+                error = (self.media_worker if media else self.worker).run(directory)
+                if media:
+                    # Unlike the tool worker it has nothing loaded worth keeping in memory.
+                    self.media_worker.stop()
             with self.lock:
                 job.progress = self._snapshot(job).progress or JobProgress(stage='Finalizing')
                 job.progress = job.progress.model_copy(update={'stage': 'Finalizing output', 'completed': None, 'total': None, 'message': ''})
@@ -273,6 +290,7 @@ class JobManager:
                 job.error = str(error)
             self._log(job, 'ERROR', traceback.format_exc())
         finally:
+            shutil.rmtree(directory / 'input', ignore_errors=True)
             with self.lock:
                 warnings = job.progress.warnings if job.progress else 0
                 if job.status == 'succeeded':
@@ -298,10 +316,10 @@ class JobManager:
                 raise ValueError('A generated file points outside the job output directory.')
             suffix = path.suffix.lower()
             kind = 'text' if suffix in ('.wikitext', '.txt', '.lua', '.json') else (
-                'image' if suffix in ('.png', '.jpg', '.jpeg', '.webp') else 'file'
+                'image' if suffix in ('.png', '.jpg', '.jpeg', '.webp', '.gif') else 'video' if suffix == '.mp4' else 'file'
             )
             artifacts.append(Artifact(path=path.relative_to(output).as_posix(), size=path.stat().st_size, kind=kind,
-                                      file_page=read_file_page(path) if kind == 'image' else None))
+                                      file_page=read_file_page(path) if kind in ('image', 'video') else None))
         return artifacts
 
     def file(self, job_id: str, name: str, client: str | None = None) -> Path:
@@ -365,4 +383,6 @@ class JobManager:
 
     def close(self) -> None:
         self.executor.shutdown(wait=True)
+        self.media_executor.shutdown(wait=True)
         self.worker.stop()
+        self.media_worker.stop()

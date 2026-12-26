@@ -25,7 +25,9 @@ USER_AGENT = 'Mozilla/5.0 PainmeloTools'
 PAGE_INFO = re.compile(r'\A\ufeff?(?:--\[=\[)?<%--\s*\[PAGE_INFO\](.*?)\[END_PAGE_INFO\]\s*--%>(?:--\]=\])?[ \t]*(?:\n\n?|\Z)', re.S)
 INVALID_TITLE = re.compile(r'[#<>\[\]|{}]')
 POSTABLE = ('.wikitext', '.lua')
-MEDIA = ('.png', '.jpg', '.jpeg', '.webp', '.gif')
+MEDIA = ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp4')
+# Fandom's upload limit (its siteinfo maxuploadsize).
+MAX_UPLOAD = 10485760
 # Tests swap this for an httpx.MockTransport.
 transport: httpx.BaseTransport | None = None
 
@@ -493,6 +495,8 @@ class BotManager:
                     shutil.copyfile(path, self.media_path(item_id, path.suffix))
                     item = QueueItem(id=item_id, kind='file', title=title, source=source, job_id=job_id,
                                      path=name, content=content, size=path.stat().st_size)
+                    if item.size > MAX_UPLOAD:
+                        item.status, item.message = 'skipped', 'Larger than the 10 MB (10,485,760 bytes) the wiki accepts. Compress it, then add it again.'
                 else:
                     info, content = parse_page(path.read_text(encoding='utf-8'))
                     try:

@@ -19,6 +19,178 @@ ROOT = Path(__file__).resolve().parents[1]
 LANGS = ['CHS', 'CHT', 'DE', 'EN', 'ES', 'FR', 'ID', 'JP', 'KR', 'PT', 'RU', 'TH', 'VI', 'TR', 'IT']
 
 
+def preview_encoders():
+    from utils.previewGif import encoders
+    try:
+        return encoders()
+    except FileNotFoundError:
+        return None
+
+
+class PreviewGifTests(unittest.TestCase):
+    @staticmethod
+    def video(folder, name, source, *options):
+        path = Path(folder) / name
+        subprocess.run([preview_encoders()['ffmpeg'], '-v', 'error', '-f', 'lavfi', '-i', source, *options, '-pix_fmt', 'yuv420p', str(path)],
+                       check=True, timeout=60)
+        return path
+
+    def test_frame_rate_never_passes_the_limit_or_the_source(self):
+        from utils.previewGif import frame_delay
+
+        self.assertEqual([frame_delay(fps) for fps in (60, 30, 12.5, 10, 5)], [8, 8, 8, 10, 20])
+
+    def test_width_choice(self):
+        from utils.previewGif import Encoder
+
+        # The wider GIF wins a near tie, unless it holds pixels too long; then the smoothest contender from 480px up does.
+        self.assertEqual(Encoder._pick([(93.4, 720, 45), (95.1, 640, 60), (95.3, 560, 99)])[1], 640)
+        self.assertEqual(Encoder._pick([(74.7, 720, 5), (76.6, 640, 14), (75.9, 560, 17), (74.4, 480, 30), (74.3, 400, 39)])[1], 480)
+        self.assertEqual(Encoder._pick([(60, 320, 50)])[1], 320)
+
+    def test_still_pixels_are_held_and_movement_is_not(self):
+        import numpy as np
+        from utils.heldGif import hold_still
+
+        still, noisy, moved = (np.full((8, 8, 3), 100, np.uint8) for _ in range(3))
+        noisy[2, 2] = 103
+        moved[4:, 4:] = 160
+        shown = list(hold_still([still, noisy, moved], 5))
+        self.assertTrue((shown[1] == still).all())
+        self.assertTrue((shown[2] == moved).all())
+        # A slow fade is followed in steps, never further behind than the tolerance.
+        fade = [np.full((8, 8, 3), 100 + step, np.uint8) for step in range(20)]
+        behind = [int(abs(frame.astype(int) - result).max()) for frame, result in zip(fade, hold_still(fade, 5))]
+        self.assertLessEqual(max(behind), 5)
+        self.assertTrue(all((a == b).all() for a, b in zip(fade, hold_still(fade, 0))))
+
+    def test_palette_keeps_rare_vivid_colours(self):
+        import numpy as np
+        from utils.heldGif import COLOURS, Palette
+
+        # 4,000 dark blues, and a red eye of 40 pixels.
+        frame = np.zeros((200, 200, 3), np.uint8)
+        frame[..., 0], frame[..., 1] = np.arange(200)[:, None] // 4, np.arange(200)[None] // 3
+        frame[..., 2] = 60 + (np.arange(200)[:, None] + np.arange(200)[None]) // 4
+        frame[100:105, 100:108] = (230, 20, 30)
+        palette = Palette()
+        palette.add(frame)
+        colours = palette.pick().astype(int)
+        self.assertLessEqual(len(colours), COLOURS)
+        self.assertLess(np.abs(colours - (230, 20, 30)).max(1).min(), 12)
+
+    @unittest.skipUnless(preview_encoders(), 'ffmpeg with VMAF and gifski are not installed.')
+    def test_conversion_keeps_every_limit(self):
+        from utils import previewGif
+
+        tools = preview_encoders()
+        with tempfile.TemporaryDirectory() as folder:
+            wide = self.video(folder, 'wide.mp4', 'testsrc2=s=800x450:r=60:d=1,noise=alls=10:allf=t')
+            small = self.video(folder, 'small.mp4', 'testsrc2=s=320x180:r=10:d=1')
+            with patch.object(previewGif, 'MAX_GIF_BYTES', 450_000), patch.object(previewGif, 'GOOD_BYTES', 430_000):
+                output = Path(folder) / 'wide.gif'
+                result = previewGif.Encoder(previewGif.probe(wide, tools), folder, tools).convert(output)
+            width, height, delays = previewGif.read_gif(output)
+            self.assertEqual((width, height), (result.width, result.height))
+            self.assertLessEqual(width, 720)
+            self.assertLess(output.stat().st_size, 450_000)
+            self.assertGreaterEqual(min(delays), 8)
+            self.assertAlmostEqual(sum(delays) / 100, 1, delta=.15)
+            self.assertEqual(result.encoder, 'held pixels')
+            output = Path(folder) / 'small.gif'
+            previewGif.Encoder(previewGif.probe(small, tools), folder, tools).convert(output)
+            width, height, delays = previewGif.read_gif(output)
+            self.assertEqual((width, height, set(delays)), (320, 180, {10}))
+
+    @unittest.skipUnless(preview_encoders(), 'ffmpeg with VMAF and gifski are not installed.')
+    def test_unusable_videos_are_refused(self):
+        from utils.previewGif import MAX_SECONDS, PreviewError, probe
+
+        tools = preview_encoders()
+        with tempfile.TemporaryDirectory() as folder:
+            text = Path(folder) / 'text.mp4'
+            text.write_text('not a video')
+            cut = Path(folder) / 'cut.mp4'
+            cut.write_bytes(self.video(folder, 'whole.mp4', 'testsrc2=s=320x180:r=10:d=1').read_bytes()[:600])
+            long = self.video(folder, 'long.mp4', f'color=s=64x64:r=1:d={MAX_SECONDS + 5}')
+            for path in (text, cut, long):
+                with self.assertRaises(PreviewError, msg=path.name):
+                    probe(path, tools)
+
+
+class WikiPreviewTests(unittest.TestCase):
+    def conventions(self, type, name, used, redirects=None, article=None, files=(), exact=False):
+        '''preview_conventions against a small wiki. used: categories with files; article: (title, category shown on it).'''
+        from utils import wikiPreviews
+
+        def query(**parameters):
+            titles = parameters.get('titles', '').split('|')
+            if parameters.get('prop') == 'categoryinfo':
+                titles = [(redirects or {}).get(title, title) for title in titles]
+                return {'query': {'pages': [{'title': title, 'categoryinfo': {'files': int(title[9:] in used)}} for title in titles]}}
+            if parameters.get('generator') == 'images':
+                # Redirects of image files must not be taken for the article's.
+                return {'query': {'redirects': [{'from': 'File:B.png', 'to': 'File:C.png'}],
+                                  'pages': [{'title': 'File:A.gif', 'categories': [{'title': f'Category:{article[1]}'}]}] if article and article[1] else []}}
+            if parameters.get('list') == 'categorymembers':
+                return {'query': {'categorymembers': [{'title': f'File:{file}'} for file in files]}}
+            return {'query': {'redirects': [{'from': titles[0], 'to': article[0]}] if article else []}}
+        with patch.object(wikiPreviews, '_query', side_effect=query):
+            return wikiPreviews.preview_conventions(type, name, exact)
+
+    def test_enemy_categories_redirects_and_article(self):
+        house = ['Enter the Golden House Attack Preview GIFs']
+        redirects = {'Category:Childe Attack Preview GIFs': 'Category:Enter the Golden House Attack Preview GIFs'}
+        found = self.conventions('enemy', 'Childe', house, redirects, files=['Childe Dash.gif'])
+        self.assertEqual((found['subject'], found['files']), ('Enter the Golden House', ['Childe Dash.gif']))
+        self.assertEqual(found['categories'], {'preview': [
+            {'title': 'Enter the Golden House Attack Preview GIFs', 'exists': True},
+            {'title': 'Enter the Golden House Attack Preview Videos', 'exists': False}], 'idle': []})
+        article = ('Electro Cicin Mage', 'Electro Cicin Mage Attack Preview GIFs')
+        used = ['Electro Cicin Mage Attack Preview GIFs']
+        self.assertEqual(self.conventions('enemy', 'Fatui Electro Cicin Mage', used, article=article)['subject'], 'Electro Cicin Mage')
+        self.assertEqual(self.conventions('enemy', 'Fatui Electro Cicin Mage', used, article=article, exact=True)['subject'], 'Fatui Electro Cicin Mage')
+        found = self.conventions('enemy', 'New Enemy', [])
+        self.assertEqual((found['subject'], [item['exists'] for item in found['categories']['preview']]), ('New Enemy', [False, False]))
+
+    def test_character_categories(self):
+        used = ['Kaeya Talent Preview GIFs', 'Kaeya Talent Previews', 'Kaeya Idle GIFs']
+        found = self.conventions('character', 'Kaeya', used, files=['Frostgnaw Preview.gif'])
+        self.assertEqual({item['title']: item['exists'] for kind in found['categories'].values() for item in kind}, {
+            'Kaeya Talent Preview GIFs': True, 'Kaeya Talent Preview Videos': False, 'Kaeya Talent Previews': True,
+            'Kaeya Idle GIFs': True, 'Kaeya Idle Videos': False})
+        self.assertEqual(self.conventions('character', 'Raiden', [], article=('Raiden Shogun', None))['subject'], 'Raiden Shogun')
+
+    def test_page_text_matches_the_wiki(self):
+        from utils.wikiPreviews import file_page
+
+        page = '==Summary==\n{{File\n|categories = %s\n}}\n\n==Licensing==\n{{Fairuse}}'
+        self.assertEqual(file_page('enemy', 'Hilichurl', 'preview', '.gif'), page % 'Hilichurl Attack Preview GIFs')
+        self.assertEqual(file_page('enemy', 'Hilichurl', 'idle', '.mp4'), page % 'Enemy Idle Videos')
+        self.assertEqual(file_page('character', 'Kaeya', 'preview', '.gif'),
+                         page % 'Kaeya Talent Preview GIFs;Kaeya Talent Previews;Talent Preview GIFs;Talent Previews\n|characters = Kaeya')
+        self.assertEqual(file_page('character', 'Kaeya', 'idle', '.mp4'), page % 'Character Idle Videos;Kaeya Idle Videos\n|characters = Kaeya')
+
+    def test_character_talents(self):
+        from utils.wikiPreviews import character_talents
+
+        tables = {
+            'AvatarExcelConfigData': [{'Id': 10000015, 'NameTextMapHash': 'Kaeya', 'SkillDepotId': 1501},
+                                      {'Id': 10000901, 'NameTextMapHash': 'Kaeya (Trial)', 'SkillDepotId': 1501}],
+            'AvatarSkillDepotExcelConfigData': [{'Id': 1501, 'Skills': [1, 2, 0], 'EnergySkill': 3, 'Talents': [151],
+                                                 'InherentProudSkillOpens': [{'ProudSkillGroupId': 1521}, {}]}],
+            'AvatarSkillExcelConfigData': [{'Id': 1, 'NameTextMapHash': 'Normal Attack: Ceremonial Bladework'},
+                                           {'Id': 2, 'NameTextMapHash': 'Frostgnaw'}, {'Id': 3, 'NameTextMapHash': 'Glacial Waltz'}],
+            'ProudSkillExcelConfigData': [{'ProudSkillGroupId': 1521, 'NameTextMapHash': 'Cold-Blooded Strike'}],
+            'AvatarTalentExcelConfigData': [{'TalentId': 151, 'NameTextMapHash': 'Excellent Blood'}],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            for name, rows in tables.items():
+                (Path(folder) / f'{name}.json').write_text(json.dumps(rows), encoding='utf-8')
+            self.assertEqual(character_talents(folder), {'Kaeya': [
+                'Ceremonial Bladework', 'Cold-Blooded Strike', 'Excellent Blood', 'Frostgnaw', 'Glacial Waltz']})
+
+
 class EnemyAIDraftTests(unittest.TestCase):
     def test_extracts_selection_gate_and_separate_cooldowns(self):
         from utils.enemyAI import draft

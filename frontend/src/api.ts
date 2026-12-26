@@ -24,7 +24,7 @@ export interface Tool {
   requires_dataset: boolean
   schema: { properties: Record<string, Property>; required?: string[] }
 }
-export interface Artifact { path: string; size: number; kind: 'text' | 'image' | 'file'; file_page?: string | null }
+export interface Artifact { path: string; size: number; kind: 'text' | 'image' | 'video' | 'file'; file_page?: string | null }
 export interface Job {
   id: string
   tool_id: string

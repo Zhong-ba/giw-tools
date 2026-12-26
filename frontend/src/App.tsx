@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom'
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
 import {
   ArrowDownToLine, ArrowRight, BookOpen, Bot, Braces, ChartColumn, Check, ChevronRight, ChevronsUp, CircleAlert, Clock3, CookingPot, Copy, Crosshair, Database,
-    FileText, Fish, FolderOpen, Image as ImageIcon, KeyRound, LayoutGrid, Link2, ListPlus, LoaderCircle, Maximize2, Minimize2, Pencil, Play,
+    FileText, Film, Fish, FolderOpen, Image as ImageIcon, KeyRound, LayoutGrid, Link2, ListPlus, LoaderCircle, Maximize2, Minimize2, Pencil, Play,
     RotateCcw, Save, Scale, Search, Send, Square, Terminal, Trash2, X,
 } from 'lucide-react'
   import { AbyssSpiral, Guoba, CloudRetainer, Hilichurl, StygianBloom, TheaterBook } from './icons'
@@ -18,8 +18,9 @@ import { SearchBar } from './SearchBar'
 import { OtherLanguages } from './OtherLanguages'
 import { BinOutputViewer } from './BinOutputViewer'
 import { AI_RESULT, EnemyAITable } from './EnemyAITable'
+import { PreviewGif } from './PreviewGif'
 
-const icons: Record<string, typeof BookOpen> = { 'other-languages': CloudRetainer, 'binoutput-viewer': Braces, 'character-kit': Guoba, 'attribute-scaling': ChartColumn, 'character-data': ChevronsUp, 'particle-audit': ChartColumn, redirects: Link2, enemy: Hilichurl,
+const icons: Record<string, typeof BookOpen> = { 'other-languages': CloudRetainer, 'binoutput-viewer': Braces, 'character-kit': Guoba, 'attribute-scaling': ChartColumn, 'character-data': ChevronsUp, 'particle-audit': ChartColumn, redirects: Link2, 'preview-gif': Film, enemy: Hilichurl,
   bounties: Crosshair, 'fishing-point': Fish, 'fish-weights': Scale, 'manual-cooking': CookingPot, 'spiral-abyss': AbyssSpiral, 'imaginarium-theater': TheaterBook, 'stygian-onslaught': StygianBloom }
 const picksCharacter = (tool: Tool | null) => !!tool && 'character_id' in tool.schema.properties
 const advanced = new Set(['natlan', 'nodkrai', 'hexerei', 'stellar', 'traveler', 'skill_depot'])
@@ -605,6 +606,7 @@ function FilePreview({ jobId, file, editable, shortcut, onDirty }: {
     {loading ? <div className="empty"><LoaderCircle className="spin" />Loading preview...</div> :
       draft !== null ? <WikitextEditor value={draft} onChange={edit} onSave={() => { void save() }} /> :
         kind === 'image' ? <div className="image-preview">{url && <img src={hosted() ? url : `${url}?inline=true`} alt={path} />}</div> :
+          kind === 'video' ? <div className="image-preview">{url && <video src={hosted() ? url : `${url}?inline=true`} controls loop muted aria-label={path} />}</div> :
           kind === 'text' ? <pre ref={preview} className="text-preview">{markMatches(highlighted, hits, needle.length, activeHit)}</pre> :
             <div className="empty"><ArrowDownToLine /><p>No preview available. Download to open.</p></div>}
   </div>
@@ -908,7 +910,8 @@ function WorkingDirectory({ config, storage, busy, onChanged }: {
 type Selection = { checked: Set<string>; onChange: (ids: Set<string>) => void }
 
 const isPage = (path: string) => /\.(wikitext|lua)$/i.test(path)
-const isMedia = (path: string) => /\.(png|jpe?g|webp|gif)$/i.test(path)
+const isMedia = (path: string) => /\.(png|jpe?g|webp|gif|mp4)$/i.test(path)
+const isVideo = (path: string) => /\.mp4$/i.test(path)
 const queueable = (file: Artifact) => isPage(file.path) || isMedia(file.path)
 const queueStatus: Record<QueueEntry['status'], { label: string; tone: string }> = {
   pending: { label: 'Pending', tone: 'queued' }, posting: { label: 'Posting', tone: 'running' },
@@ -963,7 +966,7 @@ function QueueItemDialog({ id, onClose, onSaved }: { id: string; onClose: () => 
         {item?.message && <small>{item.message}</small>}
       </div>
       {error && <div className="error-box" role="alert"><CircleAlert size={18} />{error}</div>}
-      {file && <div className="queue-media">{media && <img src={media} alt={item.path ?? ''} />}
+      {file && <div className="queue-media">{media && (isVideo(item.path ?? '') ? <video src={media} controls loop muted aria-label={item.path ?? ''} /> : <img src={media} alt={item.path ?? ''} />)}
         <small>File page content, used when the file is new. Re-uploading an existing file leaves its page unchanged.</small></div>}
       {item ? <WikitextEditor value={content} onChange={setContent} onSave={() => { void save() }} />
         : !error && <div className="empty"><LoaderCircle className="spin" />Loading page...</div>}
@@ -1363,7 +1366,7 @@ function App() {
             {selectedJobs.length > 0 ? <div className="bulk-actions"><span className="subtle">{selectedJobs.length} selected</span>
               <button className="text-button" onClick={() => setCheckedJobs(new Set())}>Clear</button>
               <button className="button danger small" onClick={() => { setDeleteError(''); setPendingDelete(selectedJobs) }}><Trash2 size={14} /> Delete selected</button></div>
-              : <span className="subtle">{activeJobs.length} active · runs one at a time</span>}</div>
+              : <span className="subtle">{activeJobs.length} active · runs one at a time (video exports separately)</span>}</div>
             <JobTable jobs={jobs} onSelect={setSelectedJob} onDelete={deleteJob} selection={{ checked: checkedJobs, onChange: setCheckedJobs }} /></div>
         </>}
         {page === 'bot' && (bot ? <BotPage state={bot} onState={setBot} /> : <div className="empty"><LoaderCircle className="spin" /><p>Loading bot...</p></div>)}
@@ -1388,6 +1391,9 @@ function App() {
       ? <Dialog title={selectedTool.name} subtitle={selectedTool.description} wide onClose={closeTool}><OtherLanguages /></Dialog>
       : selectedTool.id === 'binoutput-viewer'
         ? <Dialog title={selectedTool.name} subtitle={selectedTool.description} wide onClose={closeTool}><BinOutputViewer characters={characters} /></Dialog>
+      : selectedTool.id === 'preview-gif'
+        ? <Dialog title={selectedTool.name} subtitle={selectedTool.description} wide onClose={closeTool}>
+          <PreviewGif submitting={submitting} error={formError} onSubmit={parameters => { void run(parameters) }} onClose={closeTool} /></Dialog>
       : <ToolForm key={selectedTool.id} tool={selectedTool} characters={characters} characterError={characterError} submitting={submitting} error={formError} onSubmit={parameters => { void run(parameters) }} onClose={closeTool} />)}
     {currentJob && <JobDialog key={currentJob.id} job={currentJob} onClose={() => setSelectedJob(null)} onDelete={() => deleteJob(currentJob)}
       onQueued={open => { void refresh(); if (open) { setSelectedJob(null); setPage('bot') } }} />}
