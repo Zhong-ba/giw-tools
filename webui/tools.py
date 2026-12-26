@@ -150,9 +150,11 @@ class CookingInputs(Inputs):
 
 
 class PreviewClip(Inputs):
-    upload: str = Field(pattern=r'^[0-9a-f]{32}$', title='Uploaded MP4')
+    upload: str = Field(pattern=r'^[0-9a-f]{32}$', title='Uploaded MP4 or image')
     name: str = Field(min_length=1, max_length=200, title='File name on the wiki, without extension')
     kind: Literal['preview', 'idle'] = 'preview'
+    extension: str = Field(default='', pattern=r'^(|[Pp][Nn][Gg]|[Jj][Pp][Ee]?[Gg])$', title='Extension of a still image',
+                           description='png, jpg or jpeg for an image, which is used as it is; empty for an MP4.')
 
     @field_validator('name')
     @classmethod
@@ -192,8 +194,9 @@ class PreviewGifInputs(Inputs):
     @classmethod
     def distinct_clips(cls, value: list[PreviewClip]) -> list[PreviewClip]:
         # The first letter of a wiki title is case-insensitive, and Windows folders ignore case entirely.
-        names = [clip.name.casefold() for clip in value]
-        repeated = next((clip.name for clip in value if names.count(clip.name.casefold()) > 1), None)
+        # An image may share its name with a video.
+        names = [(clip.name.casefold(), bool(clip.extension)) for clip in value]
+        repeated = next((clip.name for clip, name in zip(value, names) if names.count(name) > 1), None)
         if repeated:
             raise ValueError(f'Two files are named "{repeated}". Rename one and add it again.')
         if len({clip.upload for clip in value}) < len(value):
@@ -433,9 +436,9 @@ def preview_gif(output: Path, parameters: dict[str, JsonValue]) -> None:
     from utils.wikiPreviews import CATEGORY_PAGES, file_page, own_categories
     from utils.files import write_file_pages
     from utils.pageinfo import pageinfo
-    from utils.previewGif import WIKI_UPLOAD_BYTES, Encoder, encoders, probe
+    from utils.previewGif import WIKI_UPLOAD_BYTES, Encoder, encoders, probe, probe_image
 
-    tools = encoders()
+    tools = encoders() if any(not clip.extension for clip in inputs.clips) else None
     subject = inputs.subject or inputs.name
     failed, done = [], []
     for number, clip in enumerate(inputs.clips, 1):
@@ -443,6 +446,24 @@ def preview_gif(output: Path, parameters: dict[str, JsonValue]) -> None:
         stage = f'File {number} of {len(inputs.clips)}: {clip.name}'
         report.stage(stage, len(inputs.clips))
         report.advance(number - 1)
+        if clip.extension:
+            image = output / f'{clip.name}.{clip.extension}'
+            try:
+                kind, width, height = probe_image(source, clip.extension)
+                write_file_pages(output, {image.name: file_page(inputs.type, subject, 'image', image.suffix)})
+                source.replace(image)
+            except (OSError, ValueError) as error:
+                source.unlink(missing_ok=True)
+                failed.append(image.name)
+                report.warning(f'{image.name}: {error}')
+                continue
+            done.append('image')
+            size = image.stat().st_size
+            report.info(f'{image.name}: {width}x{height} {kind.upper()}, {size / 1e6:.2f} MB, unchanged.')
+            if size > WIKI_UPLOAD_BYTES:
+                report.warning(f'{image.name} is {size / 1048576:.1f} MB, over the 10 MB the wiki accepts. '
+                               'It must be compressed before it can be uploaded.')
+            continue
         gif, video = output / f'{clip.name}.gif', output / f'{clip.name}.mp4'
         try:
             details = probe(source, tools)
@@ -457,7 +478,7 @@ def preview_gif(output: Path, parameters: dict[str, JsonValue]) -> None:
             failed.append(clip.name)
             report.warning(f'{clip.name}: {error}')
             continue
-        done.append(clip)
+        done.append(clip.kind)
         report.info(f'{gif.name}: {result.width}x{result.height}, {result.fps:g} fps, {result.frames} frames, '
                     f'{result.size / 1e6:.2f} MB, {result.encoder} at quality {result.quality} '
                     f'(from {details.width}x{details.height}, {details.fps:.4g} fps, {details.duration:.1f} s).')
@@ -465,16 +486,16 @@ def preview_gif(output: Path, parameters: dict[str, JsonValue]) -> None:
             report.warning(f'{video.name} is {video.stat().st_size / 1048576:.1f} MB, over the 10 MB the wiki accepts. '
                            'Its GIF is fine, but the MP4 must be compressed before it can be uploaded.')
     if not done:
-        raise RuntimeError(f'None of the {len(failed)} files could be converted. Open the log for the reasons.'
-                           if len(failed) > 1 else 'The file could not be converted. Open the log for the reason.')
+        raise RuntimeError(f'None of the {len(failed)} files could be used. Open the log for the reasons.'
+                           if len(failed) > 1 else 'The file could not be used. Open the log for the reason.')
     # Only categories these files are in, whatever was asked for.
-    used = [name for kind in {clip.kind for clip in done} for name in own_categories(inputs.type, subject, kind)]
+    used = [name for kind in dict.fromkeys(done) for name in own_categories(inputs.type, subject, kind)]
     for name in dict.fromkeys(inputs.category_pages):
         if name in used:
             (output / f'{UNSAFE_FILENAME.sub("", f"Category {name}")}.wikitext').write_text(
                 pageinfo(f'Category:{name}') + CATEGORY_PAGES[inputs.type] + '\n', encoding='utf-8')
     if failed:
-        report.warning(f'{len(failed)} of {len(inputs.clips)} files could not be converted: {", ".join(failed)}.')
+        report.warning(f'{len(failed)} of {len(inputs.clips)} files could not be used: {", ".join(failed)}.')
 
 
 @dataclass(frozen=True)
@@ -542,7 +563,7 @@ TOOLS = {
              'Browse BinOutput JSON files, or find files relevant to a character, enemy, or gadget.',
              Inputs, None),
         Tool('preview-gif', 'Preview GIF Export', 'Utilities',
-             'Convert character and enemy preview MP4s to the best looking GIFs under 10 MB, with their wiki file pages.',
+             'Convert character and enemy preview MP4s to the best looking GIFs under 10 MB, or add still images, with their wiki file pages.',
              PreviewGifInputs, preview_gif, requires_dataset=False, media=True,
              uploads=lambda parameters: [clip['upload'] for clip in parameters['clips']]),
         Tool('redirects', 'Redirect Builder', 'Utilities',

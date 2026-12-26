@@ -168,6 +168,34 @@ def probe(path, tools=None):
     return Clip(str(path), width, height, fps, duration, matrix)
 
 
+def probe_image(path, extension=None):
+    '''(format, width, height) of a PNG or JPEG. Raises PreviewError if it is something else or, given the extension it
+    will be posted with, does not match that: the wiki refuses such files.'''
+    from PIL import Image
+
+    try:
+        with Image.open(path, formats=('PNG', 'JPEG')) as image:
+            kind, (width, height) = 'png' if image.format == 'PNG' else 'jpeg', image.size
+            if width * height > MAX_PIXELS * 4:
+                raise PreviewError(f'The image is {width}x{height}; the limit is 8K.')
+            if extension:
+                image.load()
+    except PreviewError:
+        raise
+    except Exception:  # Pillow raises many kinds for damaged files
+        raise PreviewError('This is not a readable PNG or JPG image; it may be damaged or another format.') from None
+    if extension and kind != ('png' if extension.lower() == 'png' else 'jpeg'):
+        raise PreviewError(f'This is a {kind.upper()} image named .{extension}. Export it as .{extension}, or correct its extension.')
+    return kind, width, height
+
+
+def is_image(path):
+    '''Whether an upload starts like a PNG, JPEG or other picture, not like an MP4.'''
+    with Path(path).open('rb') as file:
+        head = file.read(12)
+    return head.startswith((b'\x89PNG', b'\xff\xd8\xff', b'GIF8', b'BM')) or head[8:] == b'WEBP'
+
+
 def frame_delay(fps, slowest=MIN_DELAY):
     '''The shortest allowed GIF delay (1/100 s) that does not run faster than the source.'''
     return max(slowest, math.ceil(100 / fps - 0.01))

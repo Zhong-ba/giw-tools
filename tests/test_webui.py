@@ -684,6 +684,47 @@ class WebTests(unittest.TestCase):
         self.assertEqual(items['File:Idle Tester 1.mp4']['status'], 'skipped')
         self.assertEqual(self.client.get(f"/api/bot/queue/{items['Category:Tester Talent Preview GIFs']['id']}").json()['content'].strip(), '{{Category Character Media}}')
 
+    def test_preview_images_are_passed_on_unchanged(self):
+        from io import BytesIO
+        from PIL import Image
+        from utils import previewGif
+
+        def picture(kind):
+            data = BytesIO()
+            Image.new('RGB', (64, 36), 'red').save(data, kind)
+            return data.getvalue()
+        png, jpeg = picture('PNG'), picture('JPEG')
+        # Images need no video tools.
+        with patch.object(previewGif, 'encoders', side_effect=FileNotFoundError('missing')):
+            self.assertEqual(self.client.post('/api/uploads', content=picture('WEBP')).status_code, 422)
+            self.assertEqual(self.client.post('/api/uploads', content=png[:20]).status_code, 422)
+            self.assertEqual(self.client.post('/api/uploads', content=b'\0\0\0\x18ftypisom').status_code, 503)
+            self.assertEqual(list((self.jobs / '.uploads').iterdir()), [])
+            sent = [self.client.post('/api/uploads', content=data).json() for data in (png, jpeg, jpeg, png[:-30])]
+        self.assertEqual([(item['image'], item['width'], item['height']) for item in sent[:2]], [('png', 64, 36), ('jpeg', 64, 36)])
+
+        def body(*clips):
+            return {'tool_id': 'preview-gif', 'parameters': {'type': 'enemy', 'name': 'Tester', 'category_pages': [
+                'Tester Attack Previews', 'Tester Attack Preview GIFs'], 'clips': [
+                {'upload': item['id'], 'name': name, 'extension': extension} for item, name, extension in clips]}}
+        for clips in ([(sent[0], 'Slam', 'webp')], [(sent[0], 'Slam', 'png'), (sent[1], 'slam', 'jpg')]):
+            self.assertEqual(self.client.post('/api/jobs', json=body(*clips)).status_code, 422)
+        job = self.wait(self.client.post('/api/jobs', json=body(
+            (sent[0], 'Tester  Slam_1', 'png'), (sent[1], 'Tester Dash', 'JPG'), (sent[2], 'Wrong', 'png'), (sent[3], 'Cut', 'png'))).json()['id'])
+        log = self.client.get(f"/api/jobs/{job['id']}/logs").text
+        self.assertEqual(job['status'], 'succeeded', log)
+        self.assertIn('Wrong.png: This is a JPEG image', log)
+        self.assertIn('Cut.png: ', log)
+        files = {file['path']: file for file in job['files']}
+        self.assertEqual({name: file['kind'] for name, file in files.items()}, {
+            'Category Tester Attack Previews.wikitext': 'text', 'Tester  Slam_1.png': 'image', 'Tester Dash.JPG': 'image'})
+        for name, data in (('Tester  Slam_1.png', png), ('Tester Dash.JPG', jpeg)):
+            self.assertIn('|categories = Tester Attack Previews\n}}', files[name]['file_page'])
+            self.assertEqual(self.client.get(f"/api/jobs/{job['id']}/files/{name}").content, data)
+        self.assertEqual(self.client.post('/api/bot/queue', json={'job_id': job['id'], 'paths': list(files)}).status_code, 201)
+        items = {item['title']: item['status'] for item in self.client.get('/api/bot').json()['items']}
+        self.assertEqual(items, {'Category:Tester Attack Previews': 'pending', 'File:Tester  Slam_1.png': 'pending', 'File:Tester Dash.JPG': 'pending'})
+
     def test_uploads_are_bounded_and_private(self):
         import os
         from webui.uploads import UploadError, UploadStore

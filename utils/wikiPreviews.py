@@ -1,4 +1,4 @@
-'''File page text and categories for preview GIFs and MP4s, following the wiki's existing files.
+'''File page text and categories for preview GIFs, MP4s and still images, following the wiki's existing files.
 
 Enemies: attack previews are in "<subject> Attack Preview GIFs" / "... Videos". The subject is usually the enemy's name,
 but weekly bosses use their domain or challenge ("Enter the Golden House" for Childe) and some enemies a shorter name.
@@ -6,6 +6,9 @@ Idle animations all share "Enemy Idle GIFs" / "Enemy Idle Videos".
 
 Characters: previews of talents and constellations are in "<character> Talent Preview GIFs" / "... Videos" and
 "<character> Talent Previews", and idles in "<character> Idle GIFs" / "... Videos". Each also has a shared category.
+
+Still images: characters have "<character> Talent Preview Images". Enemies have no such category, and the template of
+their category pages does not know one, so images go in "<subject> Attack Previews", which holds the other two.
 '''
 from collections import Counter
 import json
@@ -21,9 +24,11 @@ from wikiVersion import API, HEADERS
 MEDIA = {'.gif': 'GIFs', '.mp4': 'Videos'}
 # The categories of each type and kind of preview, in the order the wiki lists them. <X> is the subject, <M> the media.
 CATEGORIES = {
-    'enemy': {'preview': ('<X> Attack Preview <M>',), 'idle': ('Enemy Idle <M>',)},
+    'enemy': {'preview': ('<X> Attack Preview <M>',), 'idle': ('Enemy Idle <M>',),
+              'image': ('<X> Attack Previews',)},
     'character': {'preview': ('<X> Talent Preview <M>', '<X> Talent Previews', 'Talent Preview <M>', 'Talent Previews'),
-                  'idle': ('Character Idle <M>', '<X> Idle <M>')},
+                  'idle': ('Character Idle <M>', '<X> Idle <M>'),
+                  'image': ('<X> Talent Preview Images', '<X> Talent Previews', 'Talent Preview Images', 'Talent Previews')},
 }
 # The whole text of every "<subject> ..." category page above.
 CATEGORY_PAGES = {'enemy': '{{Category Enemy Media}}', 'character': '{{Category Character Media}}'}
@@ -31,11 +36,11 @@ CATEGORY_PAGES = {'enemy': '{{Category Enemy Media}}', 'character': '{{Category 
 
 def categories(kind_of, subject, kind, suffix):
     '''Categories of one file, e.g. ("enemy", "Hilichurl", "preview", ".gif") -> ["Hilichurl Attack Preview GIFs"].'''
-    return [name.replace('<M>', MEDIA[suffix]).replace('<X>', subject) for name in CATEGORIES[kind_of][kind]]
+    return [name.replace('<M>', MEDIA.get(suffix, '')).replace('<X>', subject) for name in CATEGORIES[kind_of][kind]]
 
 
 def own_categories(kind_of, subject, kind):
-    '''The categories of a kind of preview that belong to the subject alone, for both GIFs and MP4s.'''
+    '''The categories of a kind of preview that belong to the subject alone, for all its files.'''
     return list(dict.fromkeys(name.replace('<M>', media).replace('<X>', subject)
                               for media in MEDIA.values() for name in CATEGORIES[kind_of][kind] if '<X>' in name))
 
@@ -73,18 +78,25 @@ def _subject(kind_of, title):
     return None
 
 
-def find_categories(kind_of, subject):
+def find_categories(kind_of, subject, follow=True):
     '''(subject, {category: in use}) of a name's own preview categories.
 
-    Follows category redirects ("Childe" -> "Enter the Golden House"). Categories without files are not in use.'''
+    Follows category redirects ("Childe" -> "Enter the Golden House"). Categories without files are not in use, unless
+    they are pages holding other categories.'''
     used, target = set(), subject
     wanted = [name for kind in CATEGORIES[kind_of] for name in own_categories(kind_of, subject, kind)]
     data = _query(titles='|'.join(f'Category:{name}' for name in wanted), redirects=1, prop='categoryinfo').get('query', {})
     for page in data.get('pages', []):
         found = _subject(kind_of, page.get('title', ''))
-        if found and page.get('categoryinfo', {}).get('files', 0) > 0:
+        info = page.get('categoryinfo', {})
+        if found and info.get('files', 0) > 0:
             used.add(page['title'].split(':', 1)[1])
             target = found
+        elif found and info.get('subcats', 0) > 0 and not page.get('missing'):
+            used.add(page['title'].split(':', 1)[1])
+    if target != subject and follow:
+        # Not every category of the old name redirects, so ask for those of the new one.
+        return find_categories(kind_of, target, follow=False)
     return target, {name: name in used for kind in CATEGORIES[kind_of] for name in own_categories(kind_of, target, kind)}
 
 
@@ -134,8 +146,8 @@ def preview_conventions(kind_of, name, exact=False):
             subjects = [subject]
     if not any(used.values()):
         used = {category: False for kind in CATEGORIES[kind_of] for category in own_categories(kind_of, subject, kind)}
-    # "<X> Talent Previews" repeats the files of the two before it.
-    files = category_files(category for category, some in used.items() if some and not category.endswith(' Previews'))
+    # "<X> Talent Previews" repeats the files of the character's other categories.
+    files = category_files(category for category, some in used.items() if some and not category.endswith(' Talent Previews'))
     return {'name': name, 'subject': subject, 'subjects': subjects, 'files': files,
             'categories': {kind: [{'title': category, 'exists': used[category]} for category in own_categories(kind_of, subject, kind)]
                            for kind in CATEGORIES[kind_of]}}

@@ -119,15 +119,16 @@ class PreviewGifTests(unittest.TestCase):
 
 
 class WikiPreviewTests(unittest.TestCase):
-    def conventions(self, type, name, used, redirects=None, article=None, files=(), exact=False):
-        '''preview_conventions against a small wiki. used: categories with files; article: (title, category shown on it).'''
+    def conventions(self, type, name, used, redirects=None, article=None, files=(), exact=False, holding=(), missing=()):
+        '''preview_conventions against a small wiki. used: categories with files; holding: with subcategories; article: (title, category shown on it).'''
         from utils import wikiPreviews
 
         def query(**parameters):
             titles = parameters.get('titles', '').split('|')
             if parameters.get('prop') == 'categoryinfo':
                 titles = [(redirects or {}).get(title, title) for title in titles]
-                return {'query': {'pages': [{'title': title, 'categoryinfo': {'files': int(title[9:] in used)}} for title in titles]}}
+                return {'query': {'pages': [{'title': title, 'categoryinfo': {'files': int(title[9:] in used), 'subcats': int(title[9:] in holding)},
+                                             **({'missing': True} if title[9:] in missing else {})} for title in titles]}}
             if parameters.get('generator') == 'images':
                 # Redirects of image files must not be taken for the article's.
                 return {'query': {'redirects': [{'from': 'File:B.png', 'to': 'File:C.png'}],
@@ -145,7 +146,8 @@ class WikiPreviewTests(unittest.TestCase):
         self.assertEqual((found['subject'], found['files']), ('Enter the Golden House', ['Childe Dash.gif']))
         self.assertEqual(found['categories'], {'preview': [
             {'title': 'Enter the Golden House Attack Preview GIFs', 'exists': True},
-            {'title': 'Enter the Golden House Attack Preview Videos', 'exists': False}], 'idle': []})
+            {'title': 'Enter the Golden House Attack Preview Videos', 'exists': False}], 'idle': [],
+            'image': [{'title': 'Enter the Golden House Attack Previews', 'exists': False}]})
         article = ('Electro Cicin Mage', 'Electro Cicin Mage Attack Preview GIFs')
         used = ['Electro Cicin Mage Attack Preview GIFs']
         self.assertEqual(self.conventions('enemy', 'Fatui Electro Cicin Mage', used, article=article)['subject'], 'Electro Cicin Mage')
@@ -153,12 +155,21 @@ class WikiPreviewTests(unittest.TestCase):
         found = self.conventions('enemy', 'New Enemy', [])
         self.assertEqual((found['subject'], [item['exists'] for item in found['categories']['preview']]), ('New Enemy', [False, False]))
 
+    def test_enemy_image_category_is_the_one_holding_the_others(self):
+        parent = 'Enter the Golden House Attack Previews'
+        redirects = {'Category:Childe Attack Preview GIFs': 'Category:Enter the Golden House Attack Preview GIFs'}
+        used = ['Enter the Golden House Attack Preview GIFs']
+        for missing in ([], [parent]):
+            found = self.conventions('enemy', 'Childe', used, redirects, holding=[parent, 'Childe Attack Previews'], missing=missing)
+            self.assertEqual(found['subject'], 'Enter the Golden House')
+            self.assertEqual(found['categories']['image'], [{'title': parent, 'exists': not missing}])
+
     def test_character_categories(self):
         used = ['Kaeya Talent Preview GIFs', 'Kaeya Talent Previews', 'Kaeya Idle GIFs']
         found = self.conventions('character', 'Kaeya', used, files=['Frostgnaw Preview.gif'])
         self.assertEqual({item['title']: item['exists'] for kind in found['categories'].values() for item in kind}, {
             'Kaeya Talent Preview GIFs': True, 'Kaeya Talent Preview Videos': False, 'Kaeya Talent Previews': True,
-            'Kaeya Idle GIFs': True, 'Kaeya Idle Videos': False})
+            'Kaeya Idle GIFs': True, 'Kaeya Idle Videos': False, 'Kaeya Talent Preview Images': False})
         self.assertEqual(self.conventions('character', 'Raiden', [], article=('Raiden Shogun', None))['subject'], 'Raiden Shogun')
 
     def test_page_text_matches_the_wiki(self):
@@ -169,6 +180,9 @@ class WikiPreviewTests(unittest.TestCase):
         self.assertEqual(file_page('enemy', 'Hilichurl', 'idle', '.mp4'), page % 'Enemy Idle Videos')
         self.assertEqual(file_page('character', 'Kaeya', 'preview', '.gif'),
                          page % 'Kaeya Talent Preview GIFs;Kaeya Talent Previews;Talent Preview GIFs;Talent Previews\n|characters = Kaeya')
+        self.assertEqual(file_page('character', 'Kaeya', 'image', '.png'),
+                         page % 'Kaeya Talent Preview Images;Kaeya Talent Previews;Talent Preview Images;Talent Previews\n|characters = Kaeya')
+        self.assertEqual(file_page('enemy', 'Hilichurl', 'image', '.jpg'), page % 'Hilichurl Attack Previews')
         self.assertEqual(file_page('character', 'Kaeya', 'idle', '.mp4'), page % 'Character Idle Videos;Kaeya Idle Videos\n|characters = Kaeya')
 
     def test_character_talents(self):

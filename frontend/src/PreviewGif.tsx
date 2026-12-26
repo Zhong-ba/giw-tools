@@ -1,26 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent, FormEvent } from 'react'
-import { Check, CircleAlert, Film, LoaderCircle, Play, Trash2, Upload } from 'lucide-react'
+import { Check, CircleAlert, Film, Image, LoaderCircle, Play, Trash2, Upload } from 'lucide-react'
 import { api, message, request } from './api'
 import type { Parameters, PickerItem } from './api'
-import { detectSubject, guessKind, nameProblem, uploadName } from './previewNames'
+import { detectSubject, formatProblem, guessKind, imageExtension, nameProblem, uploadName } from './previewNames'
 import type { Named, PreviewType } from './previewNames'
 
-interface Uploaded { id: string; width: number; height: number; fps: number; duration: number }
+// Images have a format instead of a frame rate and length.
+interface Uploaded { id: string; width: number; height: number; image?: 'png' | 'jpeg'; fps?: number; duration?: number }
 type Kind = 'preview' | 'idle'
 interface Conventions {
   name: string; subject: string; subjects: string[]; files: string[]
-  categories: Record<Kind, { title: string; exists: boolean }[]>
+  categories: Record<Kind | 'image', { title: string; exists: boolean }[]>
 }
 interface Clip {
   key: number; file: File; status: 'waiting' | 'uploading' | 'ready' | 'failed'; uploaded: Uploaded | null; error: string
   name: string; kind: Kind
+  /** Of a still image, which is posted as it is; '' for an MP4. */
+  extension: string
 }
 
 const MAX_FILES = 20
 const MAX_BYTES = 95_000_000
 const WIKI_BYTES = 10_485_760
-const megabytes = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MB`
+const megabytes = (bytes: number) => bytes < 1048576 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`
 
 /** How the wiki files previews under a name, looked up once typing pauses. */
 function useConventions(type: PreviewType, name: string, exact = false) {
@@ -94,7 +97,7 @@ export function PreviewGif({ submitting, error, onSubmit, onClose }: {
     return () => clearTimeout(start)
   }, [detected])
 
-  // One upload at a time; the server checks each video before the next starts.
+  // One upload at a time; the server checks each file before the next starts.
   const uploading = useRef(false)
   const uploads = useRef(new Set<string>())
   const closed = useRef(false)
@@ -114,9 +117,11 @@ export function PreviewGif({ submitting, error, onSubmit, onClose }: {
     const send = async () => {
       setClips(previous => previous.map(clip => clip.key === key ? { ...clip, status: 'uploading' } : clip))
       try {
-        const response = await request('/uploads', { method: 'POST', body: file, headers: { 'Content-Type': 'video/mp4' } })
+        const response = await request('/uploads', { method: 'POST', body: file, headers: { 'Content-Type': file.type || 'application/octet-stream' } })
         const uploaded = await response.json() as Uploaded
         if (closed.current || removed.current.has(key)) { discard(uploaded.id); return }
+        const wrong = formatProblem(file.name, uploaded.image)
+        if (wrong) { discard(uploaded.id); throw new Error(wrong) }
         uploads.current.add(uploaded.id)
         patch(key, { status: 'ready', uploaded })
       } catch (reason) { patch(key, { status: 'failed', error: message(reason) }) }
@@ -128,16 +133,17 @@ export function PreviewGif({ submitting, error, onSubmit, onClose }: {
   const add = (files: FileList | null) => {
     if (!files?.length) return
     const list = [...files]
-    const videos = list.filter(file => /\.mp4$/i.test(file.name))
-    const accepted = videos.slice(0, MAX_FILES - clips.length)
+    const usable = list.filter(file => /\.mp4$/i.test(file.name) || imageExtension(file.name))
+    const accepted = usable.slice(0, MAX_FILES - clips.length)
     const notes = []
-    if (videos.length < list.length) notes.push(`Skipped ${list.length - videos.length} that ${list.length - videos.length === 1 ? 'is' : 'are'} not MP4.`)
-    if (accepted.length < videos.length) notes.push(`At most ${MAX_FILES} files fit in one job.`)
+    const skipped = list.length - usable.length
+    if (skipped) notes.push(`Skipped ${skipped} that ${skipped === 1 ? 'is' : 'are'} not MP4, PNG or JPG.`)
+    if (accepted.length < usable.length) notes.push(`At most ${MAX_FILES} files fit in one job.`)
     setNote(notes.join(' '))
     setClips(previous => [...previous, ...accepted.map(file => {
       const large = file.size > MAX_BYTES
       return { key: nextKey.current++, file, status: large ? 'failed' as const : 'waiting' as const, uploaded: null,
-        error: large ? `Larger than ${MAX_BYTES / 1e6} MB.` : '', name: uploadName(file.name), kind: guessKind(file.name) }
+        error: large ? `Larger than ${MAX_BYTES / 1e6} MB.` : '', name: uploadName(file.name), kind: guessKind(file.name), extension: imageExtension(file.name) }
     })])
   }
   const drop = (event: DragEvent) => { event.preventDefault(); setDragging(false); add(event.dataTransfer.files) }
@@ -148,32 +154,34 @@ export function PreviewGif({ submitting, error, onSubmit, onClose }: {
   }
 
   const ready = clips.filter(clip => clip.status === 'ready')
-  const names = ready.map(clip => clip.name.toLowerCase())
+  // An image may share its name with a video.
+  const same = (one: Clip, other: Clip) => one.name.toLowerCase() === other.name.toLowerCase() && !one.extension === !other.extension
   const problem = (clip: Clip) => nameProblem(clip.name) ||
-    (names.filter(other => other === clip.name.toLowerCase()).length > 1 ? 'Another file has this name. Remove one of them.' : '')
+    (ready.filter(other => same(clip, other)).length > 1 ? 'Another file has this name. Remove one of them.' : '')
   const busy = clips.some(clip => clip.status === 'waiting' || clip.status === 'uploading')
   const looking = !!chosen && !conventions || custom && !own
   // Before any file is added, the lookup is about the usual kind.
-  const kinds = (['preview', 'idle'] as const).filter(kind => ready.some(clip => clip.kind === kind) || kind === 'preview' && !ready.length)
-  const missing = filed ? kinds.flatMap(kind => filed.categories[kind]).filter(item => !item.exists).map(item => item.title) : []
+  const kinds = (['preview', 'idle', 'image'] as const).filter(kind => ready.some(clip => (clip.extension ? 'image' : clip.kind) === kind) || kind === 'preview' && !ready.length)
+  const missing = filed ? [...new Set(kinds.flatMap(kind => filed.categories[kind]).filter(item => !item.exists).map(item => item.title))] : []
   const onWiki = new Set(filed?.files.map(file => file.replace(/_/g, ' ').toLowerCase()))
-  const posted = (clip: Clip) => onWiki.has(`${clip.name.replace(/_/g, ' ')}.gif`.toLowerCase()) || onWiki.has(`${clip.name.replace(/_/g, ' ')}.mp4`.toLowerCase())
+  const posted = (clip: Clip) => (clip.extension ? [clip.extension] : ['gif', 'mp4']).some(extension => onWiki.has(`${clip.name.replace(/_/g, ' ')}.${extension}`.toLowerCase()))
+  const converting = !ready.length || ready.some(clip => !clip.extension)
   const lookupError = conventions?.error || (custom ? own?.error : '')
   const submit = (event: FormEvent) => {
     event.preventDefault()
     onSubmit({
       type, name: chosen, subject: category, category_pages: createPages ? missing : [],
-      clips: ready.map(clip => ({ upload: clip.uploaded!.id, name: clip.name, kind: clip.kind })),
+      clips: ready.map(clip => ({ upload: clip.uploaded!.id, name: clip.name, kind: clip.kind, extension: clip.extension })),
     } as unknown as Parameters)
   }
   return <form onSubmit={submit}>
     <div className="dialog-body form-fields">
       <div className={`drop-zone${dragging ? ' over' : ''}`} onDragOver={event => { event.preventDefault(); setDragging(true) }}
         onDragLeave={() => setDragging(false)} onDrop={drop}>
-        <input ref={picker} type="file" accept="video/mp4,.mp4" multiple hidden aria-label="MP4 files"
+        <input ref={picker} type="file" accept="video/mp4,image/png,image/jpeg,.mp4,.png,.jpg,.jpeg" multiple hidden aria-label="MP4, PNG or JPG files"
           onChange={event => { add(event.target.files); event.target.value = '' }} />
-        <button type="button" className="button secondary" disabled={clips.length >= MAX_FILES} onClick={() => picker.current?.click()}><Upload size={15} /> Choose MP4s</button>
-        <small>or drop them here. Up to {MAX_FILES} files, {MAX_BYTES / 1e6} MB and 2 minutes each.</small>
+        <button type="button" className="button secondary" disabled={clips.length >= MAX_FILES} onClick={() => picker.current?.click()}><Upload size={15} /> Choose Files</button>
+        <small>or drop MP4s, PNGs or JPGs here. Up to {MAX_FILES} files, {MAX_BYTES / 1e6} MB and 2 minutes each.</small>
         {note && <small className="field-error" role="alert">{note}</small>}
       </div>
       <div className="field-row preview-enemy">
@@ -205,18 +213,18 @@ export function PreviewGif({ submitting, error, onSubmit, onClose }: {
       </label>}
       {clips.length > 0 && <div className="clip-list" role="group" aria-label="Files">
         {clips.map(clip => <div className="clip-row" key={clip.key}>
-          <Film size={18} />
+          {clip.extension ? <Image size={18} /> : <Film size={18} />}
           <div className="clip-main">
             <strong>{clip.file.name}</strong>
             <small>{clip.status === 'ready' && clip.uploaded
-              ? `${clip.uploaded.width}×${clip.uploaded.height} · ${Math.round(clip.uploaded.fps * 100) / 100} fps · ${clip.uploaded.duration.toFixed(1)} s · ${megabytes(clip.file.size)}`
+              ? `${clip.uploaded.width}×${clip.uploaded.height} · ${clip.uploaded.image ? 'Image' : `${Math.round((clip.uploaded.fps ?? 0) * 100) / 100} fps · ${(clip.uploaded.duration ?? 0).toFixed(1)} s`} · ${megabytes(clip.file.size)}`
               : clip.status === 'waiting' ? 'Waiting to upload' : clip.status === 'uploading' ? `Uploading ${megabytes(clip.file.size)}...` : ''}</small>
             {clip.error && <small className="field-error" role="alert">{clip.error}</small>}
             {clip.status === 'ready' && problem(clip) && <small className="field-error" role="alert">{problem(clip)}</small>}
             {clip.status === 'ready' && !problem(clip) && posted(clip) && <small className="clip-warning">Already on the wiki: posting adds a new version.</small>}
-            {clip.file.size > WIKI_BYTES && clip.status !== 'failed' && <small className="clip-warning">This MP4 is over the wiki's 10 MB limit. The GIF will be fine, but the MP4 cannot be posted.</small>}
+            {clip.file.size > WIKI_BYTES && clip.status !== 'failed' && <small className="clip-warning">{clip.extension ? "This image is over the wiki's 10 MB limit and cannot be posted." : "This MP4 is over the wiki's 10 MB limit. The GIF will be fine, but the MP4 cannot be posted."}</small>}
           </div>
-          {clip.status === 'ready' ? <select aria-label={`Type of ${clip.file.name}`} value={clip.kind} onChange={event => patch(clip.key, { kind: event.target.value as Clip['kind'] })}>
+          {clip.status === 'ready' ? !clip.extension && <select aria-label={`Type of ${clip.file.name}`} value={clip.kind} onChange={event => patch(clip.key, { kind: event.target.value as Clip['kind'] })}>
             <option value="preview">{type === 'enemy' ? 'Attack Preview' : 'Talent Preview'}</option><option value="idle">Idle</option>
           </select> : clip.status !== 'failed' && <LoaderCircle size={16} className="spin" />}
           <button type="button" className="icon-button delete" aria-label={`Remove ${clip.file.name}`} title="Remove" onClick={() => remove(clip)}><Trash2 size={15} /></button>
@@ -226,7 +234,7 @@ export function PreviewGif({ submitting, error, onSubmit, onClose }: {
     </div>
     <footer className="dialog-footer"><button type="button" className="button secondary" onClick={onClose}>Cancel</button>
       <button className="button primary" disabled={submitting || busy || looking || !chosen || !ready.length || ready.some(problem)}>
-        {submitting ? <LoaderCircle size={16} className="spin" /> : <Play size={15} />} Convert{ready.length > 1 ? ` ${ready.length} Files` : ''}
+        {submitting ? <LoaderCircle size={16} className="spin" /> : <Play size={15} />} {converting ? 'Convert' : 'Add'}{ready.length > 1 ? ` ${ready.length} Files` : converting ? '' : ' File'}
       </button>
     </footer>
   </form>

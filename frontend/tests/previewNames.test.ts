@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { detectSubject, guessKind, nameProblem, uploadName } from '../src/previewNames.ts'
+import { detectSubject, formatProblem, guessKind, imageExtension, nameProblem, uploadName } from '../src/previewNames.ts'
 import type { Named } from '../src/previewNames.ts'
 
 const known: Named[] = [
@@ -29,6 +29,15 @@ test('keeps the uploaded name and only refuses what the wiki does', () => {
   assert.equal(nameProblem('my_clip  v1.2'), '')
   assert.notEqual(nameProblem('Slam #2'), '')
   assert.notEqual(nameProblem('_'), '')
+})
+
+test('recognizes still images and wrong extensions', () => {
+  assert.deepEqual(['a.png', 'b v1.2.JPG', 'c.jpeg', 'd.mp4', 'e.webp', 'png'].map(imageExtension), ['png', 'JPG', 'jpeg', '', '', ''])
+  assert.equal(found('Frostgnaw Preview.png'), 'Kaeya')
+  assert.equal(formatProblem('a.PNG', 'png') + formatProblem('a.jpg', 'jpeg') + formatProblem('a.mp4', undefined), '')
+  assert.match(formatProblem('a.png', 'jpeg'), /JPEG image/)
+  assert.match(formatProblem('a.png', undefined), /video/)
+  assert.match(formatProblem('a.mp4', 'png'), /PNG image/)
 })
 
 test('tells idles from previews', () => {

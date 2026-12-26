@@ -21,6 +21,16 @@ export function detectSubject(file: string, known: Named[]): Named | null {
   return best
 }
 
+/** The extension of a still image as the file has it, or '' for anything else. */
+export const imageExtension = (file: string) => /\.(png|jpe?g)$/i.exec(file)?.[1] ?? ''
+
+/** What is wrong when a file's contents are not what its extension says; the wiki refuses those. */
+export const formatProblem = (file: string, image: 'png' | 'jpeg' | undefined) => {
+  const extension = imageExtension(file), named = extension ? extension.toLowerCase() === 'png' ? 'png' : 'jpeg' : undefined
+  if (named === image) return ''
+  return image ? `This is a ${image.toUpperCase()} image. Give it the right extension and add it again.` : 'This is a video, not an image. Give it the right extension and add it again.'
+}
+
 export const guessKind = (file: string): 'preview' | 'idle' => /(^|[\s_])idle([\s_]|$)/i.test(uploadName(file)) ? 'idle' : 'preview'
 
 export const nameProblem = (name: string) =>

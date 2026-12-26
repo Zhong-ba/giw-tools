@@ -797,20 +797,26 @@ def create_app(config: Path | None = None, jobs_root: Path | None = None,
 
     @application.post('/api/uploads', status_code=201)
     async def upload(request: Request):
-        '''Receives one MP4 as the raw request body and checks it, for a Preview GIF Export job to take.'''
-        from utils.previewGif import encoders, probe
+        '''Receives one MP4, PNG or JPG as the raw request body and checks it, for a Preview GIF Export job to take.'''
+        from utils.previewGif import encoders, is_image, probe, probe_image
 
         owner, store = client(request), manager(request).uploads
         length = request.headers.get('content-length', '')
         try:
-            tools = await run_in_threadpool(encoders)
             upload_id = await store.receive(owner, request.stream(), int(length) if length.isdigit() else None)
         except UploadError as error:
             raise HTTPException(error.status, str(error)) from error
-        except FileNotFoundError as error:
-            raise HTTPException(503, str(error)) from error
+        path = store.path(owner, upload_id)
         try:
-            clip = await run_in_threadpool(probe, store.path(owner, upload_id), tools)
+            if is_image(path):
+                kind, width, height = await run_in_threadpool(probe_image, path)
+                return {'id': upload_id, 'image': kind, 'width': width, 'height': height}
+            try:
+                tools = await run_in_threadpool(encoders)
+            except FileNotFoundError as error:
+                store.delete(owner, upload_id)
+                raise HTTPException(503, str(error)) from error
+            clip = await run_in_threadpool(probe, path, tools)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             store.delete(owner, upload_id)
             raise HTTPException(422, str(error)) from error

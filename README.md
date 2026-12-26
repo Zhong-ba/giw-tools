@@ -640,7 +640,7 @@ The existing `GENSHIN_TOOLS_CONFIG` environment variable selects the profile.
   at startup, a negative value turns warming off.
 ### Preview GIF Export
 Converts MP4 previews of character talents and enemy attacks into GIFs for the wiki, and gives both files their page
-text and categories.
+text and categories. PNG and JPG files can be added too: they are not changed, only given their page text and categories.
 
 It needs ffmpeg with VMAF, and gifski. The Docker image has both. On Windows, install them once:
 ```powershell
@@ -653,7 +653,7 @@ python setupGifski.py
 `PAINMELO_GIFSKI` point to other copies. When something is missing, adding a file says what to install.
 
 - **Limits:** GIFs stay under 10,000,000 bytes, 720px wide and 12.5 fps, and are never larger or faster than the
-  source. Up to 20 MP4s per job, each up to 95 MB (Cloudflare refuses more than 100 MB) and 2 minutes long.
+  source. Up to 20 files per job, each up to 95 MB (Cloudflare refuses more than 100 MB) and 2 minutes long.
 - **Quality:** a clip that fits at full width and near full quality is encoded by gifski, which has the best colour.
   Below that gifski adds grain, so busier and longer clips instead keep pixels as they were until the video really
   changes, with one palette and no dithering (`utils/heldGif.py`). Their width is chosen by comparing excerpts with the
@@ -663,8 +663,12 @@ python setupGifski.py
 - **Categories** follow the wiki's existing previews (`utils/wikiPreviews.py`). Characters use
   `<name> Talent Preview GIFs` / `Videos` and `<name> Talent Previews`, or `<name> Idle GIFs` / `Videos` for idles.
   Enemies use `<name> Attack Preview GIFs` / `Videos`, where the name can differ from the enemy's (Childe's are in
-  `Enter the Golden House Attack Preview GIFs`), or `Enemy Idle GIFs` / `Videos`. Missing categories can be generated
+  `Enter the Golden House Attack Preview GIFs`), or `Enemy Idle GIFs` / `Videos`.
+  Still images use `<name> Talent Preview Images` and `<name> Talent Previews` for characters, and
+  `<name> Attack Previews` for enemies, whose category template has no type for images. Missing categories can be generated
   as pages to post along with the files.
+- **Images** must match their extension, as the wiki refuses the rest. `{{Preview}}` and `{{Enemy Attacks}}` show an
+  image when its name is given with the extension.
 - **MP4s over 10 MB** still convert, but the wiki refuses files over 10,485,760 bytes, so the queue marks them skipped.
 - Video jobs run one at a time in their own lane, so other tools do not wait for them. Uploads no job takes are
   deleted after two hours, and a job's uploads are deleted when it ends.
